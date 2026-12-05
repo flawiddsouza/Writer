@@ -30,14 +30,17 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Toast;
 
+import com.flawiddsouza.writer.sync.SyncManager;
+
 import java.text.SimpleDateFormat;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements SyncManager.Listener {
 
     WriterDatabaseHandler handler;
     EntryCursorAdapter entryCursorAdapter;
 
     private boolean searchClicked = false;
+    private EditText searchEditText;
 
     private CategoryCursorAdapter categoryCursorAdapter;
 
@@ -133,6 +136,7 @@ public class MainActivity extends AppCompatActivity {
             getSupportActionBar().setDisplayShowTitleEnabled(false);
 
             EditText editText = new EditText(MainActivity.this);
+            searchEditText = editText;
 
             editText.addTextChangedListener(new TextWatcher() {
                 @Override
@@ -191,7 +195,62 @@ public class MainActivity extends AppCompatActivity {
     public void onResume()
     {
         super.onResume();
-        entryCursorAdapter.swapCursor(createEntriesCursor());
+        refreshLists();
+        showSignedOutReason();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        SyncManager.addListener(this);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        SyncManager.removeListener(this);
+    }
+
+    // a sign-out that happens while this screen is open, such as at startup
+    @Override
+    public void onSyncStatusChanged() {
+        showSignedOutReason();
+    }
+
+    // notes or categories changed by sync, from another device
+    @Override
+    public void onRowsChanged() {
+        refreshLists();
+    }
+
+    // Reads both lists again, keeping the category and the search in effect. A category deleted
+    // elsewhere falls back to Main.
+    private void refreshLists() {
+        categoryCursorAdapter.swapCursor(createCategoriesCursor());
+        if(activeCategory != -1 && handler.categorySyncId(activeCategory) == null) {
+            activeCategory = -1;
+        }
+        if(searchClicked && searchEditText != null) {
+            entryCursorAdapter.getFilter().filter(searchEditText.getText().toString());
+        } else {
+            entryCursorAdapter.swapCursor(createEntriesCursor());
+        }
+    }
+
+    // Sync stopped on its own, such as after the password was changed on another device. Said
+    // once here; the Sync screen keeps saying it until the next sign in.
+    private void showSignedOutReason() {
+        String reason = SyncManager.signedOutReasonToShow();
+        if(reason == null) {
+            return;
+        }
+        SyncManager.signedOutReasonShown();
+        new AlertDialog.Builder(this)
+                .setTitle("Sync stopped")
+                .setMessage(reason)
+                .setPositiveButton("Sign in", (dialog, which) -> startActivity(new Intent(this, SettingsSyncActivity.class)))
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
     @Override
@@ -219,9 +278,22 @@ public class MainActivity extends AppCompatActivity {
             if (item.getTitle() == "Rename") {
                 renameCategory(activeListItem.id);
             } else if (item.getTitle() == "Delete") {
+                String name;
+                int notes;
+                try (Cursor category = handler.getReadableDatabase().rawQuery(
+                        "SELECT name, (SELECT COUNT(*) FROM entries WHERE category_id = categories.sync_id) FROM categories WHERE _id = ?",
+                        new String[] { Long.toString(activeListItem.id) })) {
+                    if (!category.moveToFirst()) {
+                        categoryRemovedBySync();
+                        return true;
+                    }
+                    name = category.getString(0);
+                    notes = category.getInt(1);
+                }
                 new AlertDialog.Builder(MainActivity.this)
-                        .setMessage("Deleting a category will also delete all the notes under it! Do you really want to do this?")
-                        .setPositiveButton(android.R.string.yes, (dialog, whichButton) -> {
+                        .setTitle("Delete \"" + name + "\"?")
+                        .setMessage("Its " + notes + (notes == 1 ? " note is" : " notes are") + " deleted with it. Notes in other categories are not affected." + deletedEverywhere(notes == 1 ? "The category and its note are" : "The category and its notes are"))
+                        .setPositiveButton("Delete", (dialog, whichButton) -> {
                             handler.deleteCategory(activeListItem.id);
                             categoryCursorAdapter.swapCursor(createCategoriesCursor());
                             if(activeCategory == activeListItem.id) { // if the deleted category is the active category, then
@@ -230,62 +302,63 @@ public class MainActivity extends AppCompatActivity {
                             }
                             Toast.makeText(MainActivity.this, "Category Deleted", Toast.LENGTH_SHORT).show();
                         })
-                        .setNegativeButton(android.R.string.no, null)
+                        .setNegativeButton(android.R.string.cancel, null)
                         .show();
             }
         } else if(item.getGroupId() == 1) {
+            Entry thisEntry = handler.getEntry(activeListItem.id);
+            if (thisEntry.title == null) { // deleted by sync while the menu was open
+                Toast.makeText(this, "This note was deleted on another device.", Toast.LENGTH_SHORT).show();
+                return true;
+            }
             if (item.getTitle() == "Details") {
-                Entry thisEntry = handler.getEntry(activeListItem.id);
                 SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("dd-MMM-yy hh:mm a");
                 new AlertDialog.Builder(this)
                         .setMessage("Created on: " + DATE_FORMAT.format(thisEntry.createdAt) + '\n' + "Updated on: " + DATE_FORMAT.format(thisEntry.updatedAt))
                         .show();
             } else if (item.getTitle() == "Copy") {
-                Entry thisEntry = handler.getEntry(activeListItem.id);
-
-                if(thisEntry.isEncrypted) {
-                    Toast.makeText(MainActivity.this, "Cannot copy encrypted notes. Open the note first.", Toast.LENGTH_SHORT).show();
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                ClipData clip;
+                if (!thisEntry.title.isEmpty()) {
+                    clip = ClipData.newPlainText("A Note", thisEntry.title + '\n' + thisEntry.body);
                 } else {
-                    ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    ClipData clip;
-                    if (!thisEntry.title.isEmpty()) {
-                        clip = ClipData.newPlainText("A Note", thisEntry.title + '\n' + thisEntry.body);
-                    } else {
-                        clip = ClipData.newPlainText("A Note", thisEntry.body);
-                    }
-                    clipboard.setPrimaryClip(clip);
-                    Toast.makeText(MainActivity.this, "Note Copied", Toast.LENGTH_SHORT).show();
+                    clip = ClipData.newPlainText("A Note", thisEntry.body);
                 }
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(MainActivity.this, "Note Copied", Toast.LENGTH_SHORT).show();
             } else if (item.getTitle() == "Share") {
-                Entry thisEntry = handler.getEntry(activeListItem.id);
-
-                if(thisEntry.isEncrypted) {
-                    Toast.makeText(MainActivity.this, "Cannot share encrypted notes. Open the note first.", Toast.LENGTH_SHORT).show();
+                Intent sendIntent = new Intent();
+                sendIntent.setAction(Intent.ACTION_SEND);
+                if (!thisEntry.title.isEmpty()) {
+                    sendIntent.putExtra(Intent.EXTRA_SUBJECT, thisEntry.title);
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, thisEntry.body);
                 } else {
-                    Intent sendIntent = new Intent();
-                    sendIntent.setAction(Intent.ACTION_SEND);
-                    if (!thisEntry.title.isEmpty()) {
-                        sendIntent.putExtra(Intent.EXTRA_SUBJECT, thisEntry.title);
-                        sendIntent.putExtra(Intent.EXTRA_TEXT, thisEntry.body);
-                    } else {
-                        sendIntent.putExtra(Intent.EXTRA_TEXT, thisEntry.body);
-                    }
-                    sendIntent.setType("text/plain");
-                    startActivity(Intent.createChooser(sendIntent, "Share Note"));
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, thisEntry.body);
                 }
+                sendIntent.setType("text/plain");
+                startActivity(Intent.createChooser(sendIntent, "Share Note"));
             } else if (item.getTitle() == "Delete") {
                 new AlertDialog.Builder(MainActivity.this)
-                        .setMessage("Do you really want to delete this?")
-                        .setPositiveButton(android.R.string.yes, (dialog, whichButton) -> {
+                        .setTitle(thisEntry.title.isEmpty() ? "Delete this note?" : "Delete \"" + thisEntry.title + "\"?")
+                        .setMessage(SyncManager.getSignedIn() ? deletedEverywhere("It is").trim() : null)
+                        .setPositiveButton("Delete", (dialog, whichButton) -> {
                             handler.deleteEntry(activeListItem.id);
                             entryCursorAdapter.swapCursor(createEntriesCursor());
                             Toast.makeText(MainActivity.this, "Note Deleted", Toast.LENGTH_SHORT).show();
                         })
-                        .setNegativeButton(android.R.string.no, null)
+                        .setNegativeButton(android.R.string.cancel, null)
                         .show();
             }
         }
         return false;
+    }
+
+    // a deletion syncs, so it also removes the notes from Quick Note and the account's other devices
+    private String deletedEverywhere(String subject) {
+        if (!SyncManager.getSignedIn()) {
+            return "";
+        }
+        return " " + subject + " also deleted in Quick Note and on every device signed in to " + SyncManager.getEmail() + ".";
     }
 
     public void createNote(View view) {
@@ -296,61 +369,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public void editNote(long id) {
-        // Check if note is encrypted
-        Entry entry = handler.getEntry(id);
-
-        if(entry.isEncrypted) {
-            // Check if we have a session password for THIS note
-            char[] sessionPassword = CryptoManager.INSTANCE.getSessionPassword(id);
-
-            if(sessionPassword != null) {
-                // Decrypt using session password
-                try {
-                    String decryptedBody = CryptoManager.INSTANCE.decrypt(entry.body, sessionPassword);
-                    openEditor(id, sessionPassword, decryptedBody);
-                } catch (Exception e) {
-                    // Session password is invalid (shouldn't happen, but handle it)
-                    CryptoManager.INSTANCE.clearSessionPassword(id);
-                    showPasswordDialog(id, entry);
-                }
-            } else {
-                // No session password, show dialog
-                showPasswordDialog(id, entry);
-            }
-        } else {
-            // Not encrypted, open normally
-            openEditor(id, null, null);
-        }
-    }
-
-    private void showPasswordDialog(long id, Entry entry) {
-        new PasswordVerifyDialog(this, password -> {
-            // Verify password by attempting to decrypt
-            try {
-                String decryptedBody = CryptoManager.INSTANCE.decrypt(entry.body, password);
-                // Password is correct - store session for THIS note
-                CryptoManager.INSTANCE.setSessionPassword(id, password);
-                openEditor(id, password, decryptedBody);
-            } catch (Exception e) {
-                // Wrong password
-                Toast.makeText(this, "Incorrect password. Please try again.", Toast.LENGTH_SHORT).show();
-                // Let user try again
-                showPasswordDialog(id, entry);
-            }
-            return kotlin.Unit.INSTANCE;
-        }, null).show();
-    }
-
-    private void openEditor(long id, char[] password, String decryptedBody) {
         Intent intent = new Intent(this, EditorActivity.class);
         intent.putExtra("edit", true);
         intent.putExtra("id", id);
-        if(password != null) {
-            intent.putExtra("password", password);
-        }
-        if(decryptedBody != null) {
-            intent.putExtra("decryptedBody", decryptedBody);
-        }
         startActivity(intent);
     }
 
@@ -359,18 +380,16 @@ public class MainActivity extends AppCompatActivity {
         if (activeCategory == -1) {
             return db.rawQuery("SELECT * FROM entries WHERE category_id IS NULL ORDER BY updated_at DESC", null);
         } else {
-            return db.rawQuery("SELECT * FROM entries WHERE category_id = ? ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory) });
+            return db.rawQuery("SELECT * FROM entries WHERE category_id = (SELECT sync_id FROM categories WHERE _id = ?) ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory) });
         }
     }
 
     public Cursor createEntriesCursorFiltered(CharSequence searchString) {
         SQLiteDatabase db = handler.getReadableDatabase();
-        // For encrypted notes, only search in title (not body)
-        // For non-encrypted notes, search both title and body
         if (activeCategory == -1) {
-            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id IS NULL) WHERE title LIKE ? OR (is_encrypted = 0 AND body LIKE ?) ORDER BY updated_at DESC", new String[]{ '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
+            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id IS NULL) WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC", new String[]{ '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
         } else {
-            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id = ?) WHERE title LIKE ? OR (is_encrypted = 0 AND body LIKE ?) ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory), '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
+            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id = (SELECT sync_id FROM categories WHERE _id = ?)) WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory), '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
         }
     }
 
@@ -410,10 +429,20 @@ public class MainActivity extends AppCompatActivity {
         inputDialog.show();
     }
 
+    // A category sync removed while its menu was open: deleted on another device, or joined with
+    // the account's category of the same name.
+    private void categoryRemovedBySync() {
+        Toast.makeText(this, "Sync removed this category.", Toast.LENGTH_SHORT).show();
+    }
+
     public void renameCategory(long id) {
+        String categoryName = handler.getCategoryName(id);
+        if (categoryName == null) {
+            categoryRemovedBySync();
+            return;
+        }
         EditText txtBox = new EditText(this);
         txtBox.setSingleLine();
-        String categoryName = handler.getCategoryName(id);
         txtBox.setText(categoryName);
         // we use a FrameLayout to add left and right margin to the EditText
         FrameLayout container = new FrameLayout(this);
@@ -427,6 +456,10 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle("Rename Category")
                 .setView(container)
                 .setPositiveButton("Rename", (dialog, whichButton) -> {
+                    if (handler.getCategoryName(id) == null) {
+                        categoryRemovedBySync();
+                        return;
+                    }
                     String name = txtBox.getText().toString();
                     Category renamedCategory = new Category();
                     renamedCategory.name = txtBox.getText().toString();

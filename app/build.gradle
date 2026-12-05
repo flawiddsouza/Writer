@@ -20,10 +20,16 @@ android {
         applicationId = "com.flawiddsouza.writer"
         minSdkVersion = 28
         targetSdkVersion = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+        // the Quick Note server notes sync with; build with -PquickNoteApiUrl=http://10.0.2.2:6943
+        // to use a local one from the emulator
+        buildConfigField "String", "QUICK_NOTE_API_URL", "\"${project.findProperty('quickNoteApiUrl') ?: 'https://api.quicknote.one'}\""
+    }
+    buildFeatures {
+        buildConfig = true
     }
     buildTypes {
         release {
@@ -56,7 +62,11 @@ dependencies {
     implementation 'androidx.preference:preference:1.2.1'
     implementation 'androidx.legacy:legacy-support-v4:1.0.0'
     implementation 'androidx.vectordrawable:vectordrawable:1.1.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.lifecycle:lifecycle-process:2.6.2'
     testImplementation 'junit:junit:4.13.2'
+    // Android's own org.json is only a stub in local unit tests
+    testImplementation 'org.json:json:20180813'
     implementation 'com.google.android.gms:play-services-drive:17.0.0'
     implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.2.10"
 }

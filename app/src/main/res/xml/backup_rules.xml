@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's cloud backup up to Android 11. The Quick Note sign in (password or key) stays on
+     the device, so a restored phone signs in again. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="quick_note_sync.xml" />
+</full-backup-content>

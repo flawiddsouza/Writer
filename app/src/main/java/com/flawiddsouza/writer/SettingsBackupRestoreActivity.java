@@ -25,6 +25,8 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
+import com.flawiddsouza.writer.sync.SyncManager;
+
 public class SettingsBackupRestoreActivity extends AppCompatActivity {
 
     private String DB_PATH = null;
@@ -110,18 +112,17 @@ public class SettingsBackupRestoreActivity extends AppCompatActivity {
 
     public void localRestore(View view) {
         new AlertDialog.Builder(this)
-                .setMessage("Restoring this backup will remove all entries created before the backup! Are you sure you want to continue?")
+                .setMessage(restoreWarning("Restoring this backup"))
                 .setPositiveButton(android.R.string.yes, (dialog, whichButton) -> {
                     File backupFile = new File(BACKUP_PATH);
                     if (backupFile.exists()) {
-                        try {
-                            copy(backupFile, new File(DB_PATH));
-                        } catch (Exception e) {
-                            Log.d(TAG, e.getLocalizedMessage());
-                            Toast.makeText(SettingsBackupRestoreActivity.this, "Failed to restore local backup!", Toast.LENGTH_SHORT).show();
-                        } finally {
-                            Toast.makeText(SettingsBackupRestoreActivity.this, "Local backup restored!", Toast.LENGTH_SHORT).show();
-                        }
+                        restore(() -> {
+                            try {
+                                copy(backupFile, new File(DB_PATH));
+                            } catch (IOException e) {
+                                throw new RuntimeException(e);
+                            }
+                        }, "Local backup restored!", "Failed to restore local backup!");
                     } else {
                         Toast.makeText(SettingsBackupRestoreActivity.this, "Local backup not found!", Toast.LENGTH_SHORT).show();
                     }
@@ -145,7 +146,7 @@ public class SettingsBackupRestoreActivity extends AppCompatActivity {
 
     public void manualBackupRestore(View view) {
         new AlertDialog.Builder(this)
-        .setMessage("Select a backup file for restoration. This will remove all entries created before the backup! Are you sure you want to continue?")
+        .setMessage("Select a backup file for restoration. " + restoreWarning("This"))
         .setPositiveButton(android.R.string.yes, (dialog, whichButton) -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -179,16 +180,37 @@ public class SettingsBackupRestoreActivity extends AppCompatActivity {
         else if (requestCode == 101 && resultCode == RESULT_OK) {
             if (data != null && data.getData() != null) {
                 Uri uri = data.getData();
-                try {
-                    File dst = new File(DB_PATH);
-                    copy(uri, dst);
-                    Toast.makeText(this, "Backup restored successfully!", Toast.LENGTH_SHORT).show();
-                } catch (Exception e) {
-                    Log.d(TAG, "Failed to restore backup: " + e.getMessage());
-                    Toast.makeText(this, "Failed to restore backup!", Toast.LENGTH_SHORT).show();
-                }
+                restore(() -> {
+                    try {
+                        copy(uri, new File(DB_PATH));
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                }, "Backup restored successfully!", "Failed to restore backup!");
             }
         }
+    }
+
+    // What a restore does to the notes: without sync it replaces them, with sync the account's
+    // notes come back on the next sync.
+    private String restoreWarning(String subject) {
+        if (SyncManager.getSignedIn()) {
+            return subject + " will replace the notes on this device with the backup's. The notes in your Quick Note account (" + SyncManager.getEmail() + ") are kept and come back on the next sync, and the backup's notes are added to the account. Are you sure you want to continue?";
+        }
+        return subject + " will remove all entries created before the backup! Are you sure you want to continue?";
+    }
+
+    // The database is swapped between syncs, and the restored notes are synced with the account
+    // again, see SyncManager.restoreDatabase.
+    private void restore(Runnable copy, String doneMessage, String failedMessage) {
+        SyncManager.restoreDatabase(copy, error -> {
+            if (error != null) {
+                Log.d(TAG, "Failed to restore backup: " + error);
+                Toast.makeText(this, failedMessage, Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, doneMessage, Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     public void copy(File src, Uri dstUri) throws IOException {
