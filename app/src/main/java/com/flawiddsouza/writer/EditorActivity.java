@@ -108,11 +108,12 @@ public class EditorActivity extends AppCompatActivity {
                 float shadowRadius = 2 + (shadowIntensity / 40f); // 2-8 range (more blur)
                 float shadowOffset = 0.5f + (shadowIntensity / 200f); // 0.5-1.8 range (less offset)
 
+                // white like the title text, which sits on the dark action bar
                 title.setShadowLayer(
                     shadowRadius,
                     shadowOffset,
                     shadowOffset,
-                    android.graphics.Color.argb(shadowAlpha, 0, 0, 0)
+                    android.graphics.Color.argb(shadowAlpha, 255, 255, 255)
                 );
                 editText.setShadowLayer(
                     shadowRadius,
@@ -123,7 +124,8 @@ public class EditorActivity extends AppCompatActivity {
             }
 
             // Apply final text color
-            title.setTextColor(android.graphics.Color.argb(textAlpha, 0, 0, 0));
+            // the title stays white on the dark action bar (custom_action_bar.xml)
+            title.setTextColor(android.graphics.Color.argb(textAlpha, 255, 255, 255));
             editText.setTextColor(android.graphics.Color.argb(textAlpha, 0, 0, 0));
 
             // Apply scanlines if enabled

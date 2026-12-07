@@ -2,6 +2,7 @@ package com.flawiddsouza.writer;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -16,6 +17,7 @@ public class EntryCursorAdapter extends CursorAdapter {
 
     private String title;
     private String body;
+    private ColorStateList text2ColorsDefault;
 
     public EntryCursorAdapter(Context context, Cursor cursor) {
         super(context, cursor, 0);
@@ -49,7 +51,10 @@ public class EntryCursorAdapter extends CursorAdapter {
         if(title.isEmpty() || body.isEmpty()) {
             return LayoutInflater.from(context).inflate(R.layout.list_item_1, parent, false);
         } else {
-            return LayoutInflater.from(context).inflate(R.layout.list_item_2, parent, false);
+            View view = LayoutInflater.from(context).inflate(R.layout.list_item_2, parent, false);
+            // the theme's color for the body, which bindView restores on a recycled row
+            text2ColorsDefault = ((TextView) view.findViewById(R.id.text2)).getTextColors();
+            return view;
         }
     }
 
@@ -80,7 +85,7 @@ public class EntryCursorAdapter extends CursorAdapter {
             tvTitle.setTypeface(null, Typeface.NORMAL);
             tvBody.setTypeface(null, Typeface.NORMAL);
             tvTitle.setTextColor(Color.BLACK);
-            tvBody.setTextColor(Color.parseColor("#757575")); // Default gray
+            tvBody.setTextColor(text2ColorsDefault);
             tvTitle.setShadowLayer(0, 0, 0, Color.TRANSPARENT);
             tvBody.setShadowLayer(0, 0, 0, Color.TRANSPARENT);
 
@@ -177,7 +182,8 @@ public class EntryCursorAdapter extends CursorAdapter {
         // Apply final text color
         text1.setTextColor(Color.argb(textAlpha, 0, 0, 0));
         if(text2 != null) {
-            text2.setTextColor(Color.argb(textAlpha, 117, 117, 117)); // #757575 with alpha
+            // privacy mode has always drawn the body in the title's color
+            text2.setTextColor(Color.argb(textAlpha, 0, 0, 0));
         }
 
         // Apply scanlines if enabled
