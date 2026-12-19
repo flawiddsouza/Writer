@@ -1,4 +1,4 @@
-Writer needs Android 9 or later.
+Writer needs Android 14 or later.
 
 1. Download the `.apk` file on your phone.
 2. Open it. When Android asks, allow your browser or file manager to install apps, then tap **Install**.

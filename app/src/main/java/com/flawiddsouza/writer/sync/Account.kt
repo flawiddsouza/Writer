@@ -10,7 +10,8 @@ import org.json.JSONObject
 object Account {
     class KeyCache(val salt: String, val masterKey: String)
 
-    class Login(val token: String, val encrypted: Boolean, val dataKey: String?, val keyCache: KeyCache?)
+    // `attachmentsEnabled`: whether the server's operator switched attachments on for the account
+    class Login(val token: String, val encrypted: Boolean, val dataKey: String?, val keyCache: KeyCache?, val attachmentsEnabled: Boolean = false)
 
     class Encryption(val salt: String, val wrappedKey: String, val recoverySalt: String, val recoveryWrappedKey: String, val recoveryPassword: String) {
         fun toJson(): JSONObject = JSONObject()
@@ -29,14 +30,14 @@ object Account {
         val salt = post("/salt", JSONObject().put("email", email)) as JSONObject
         if (!salt.getBoolean("encrypted")) {
             val result = post("/login", JSONObject().put("email", email).put("password", password)) as JSONObject
-            return Login(result.getString("token"), false, null, null)
+            return Login(result.getString("token"), false, null, null, result.optBoolean("attachmentsEnabled"))
         }
 
         val saltValue = salt.getString("salt")
         val masterKey = if (keyCache?.salt == saltValue) keyCache.masterKey else QuickNoteCrypto.deriveMasterKey(password, saltValue)
         val result = post("/login", JSONObject().put("email", email).put("password", QuickNoteCrypto.authKey(masterKey))) as JSONObject
         val dataKey = QuickNoteCrypto.unwrapKey(result.getString("wrappedKey"), masterKey)
-        return Login(result.getString("token"), true, dataKey, KeyCache(saltValue, masterKey))
+        return Login(result.getString("token"), true, dataKey, KeyCache(saltValue, masterKey), result.optBoolean("attachmentsEnabled"))
     }
 
     // the account's keys under a password and a recovery phrase, as the server stores them
@@ -55,7 +56,7 @@ object Account {
     fun register(email: String, password: String): Pair<Login, String> {
         val keys = keysFor(password, QuickNoteCrypto.generateDataKey())
         val result = post("/register", JSONObject().put("email", email).put("password", keys.authKey).put("encryption", keys.encryption.toJson())) as JSONObject
-        return Login(result.getString("token"), true, keys.dataKey, keys.keyCache) to keys.phrase
+        return Login(result.getString("token"), true, keys.dataKey, keys.keyCache, result.optBoolean("attachmentsEnabled")) to keys.phrase
     }
 
     // what an existing account needs to turn encryption on, see SyncEngine.encryptAccount

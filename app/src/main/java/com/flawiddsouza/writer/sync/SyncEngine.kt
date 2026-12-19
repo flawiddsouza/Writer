@@ -2,6 +2,7 @@ package com.flawiddsouza.writer.sync
 
 import android.os.Handler
 import android.os.Looper
+import com.flawiddsouza.writer.attachments.AttachmentFormat
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -32,6 +33,8 @@ class SyncEngine(private val store: NoteStore, private val callbacks: Callbacks)
         // the account is encrypted and this device has no key: log in again to get it
         fun onLocked()
         fun onConnection(connected: Boolean)
+        // the account settings every pull carries: whether attachments are switched on
+        fun onAccountSettings(attachmentsEnabled: Boolean)
     }
 
     // `dataKey` is the account's data key for an encrypted account, null otherwise
@@ -59,6 +62,9 @@ class SyncEngine(private val store: NoteStore, private val callbacks: Callbacks)
 
     // runs `task` on the sync thread after anything already queued there, and waits for it
     fun <T> runExclusive(task: () -> T): T = executor.submit(Callable { task() }).get()
+
+    // runs `task` on the sync thread after anything already queued there
+    fun post(task: () -> Unit) = executor.execute(task)
 
     // Pulls, then pushes. A request made while a sync runs queues one more after it.
     fun sync() {
@@ -117,11 +123,14 @@ class SyncEngine(private val store: NoteStore, private val callbacks: Callbacks)
 
     private fun toWire(current: Session, row: NoteStore.WireNote): JSONObject {
         val plain = row.deleted || !accountEncrypted
+        // the ids of the attachments the note uses, read from the plain text, for the server's cleanup
+        val attachments = if (row.deleted) emptyList() else AttachmentFormat.idsUsed(row.title, row.content)
         return JSONObject()
             .put("id", row.id)
             .put("categoryId", row.categoryId ?: JSONObject.NULL)
             .put("title", if (plain) row.title else encrypt(current, row.title, label(row.id, "title")))
             .put("content", if (plain) row.content else encrypt(current, row.content, label(row.id, "content")))
+            .put("attachments", JSONArray(attachments))
             .put("created", row.created).put("modified", row.modified).put("version", row.version).put("deleted", row.deleted)
     }
 
@@ -162,6 +171,7 @@ class SyncEngine(private val store: NoteStore, private val callbacks: Callbacks)
             val page = request(current) { QuickNoteApi.get("/changes?since=$since", current.token) }
             val encrypted = page.getBoolean("encrypted")
             accountEncrypted = encrypted
+            callbacks.onAccountSettings(page.optBoolean("attachmentsEnabled"))
             checkKey(current, encrypted)
             val categories = categoriesFromWire(current, page.getJSONArray("categories"), encrypted)
             val notes = notesFromWire(current, page.getJSONArray("notes"), encrypted)

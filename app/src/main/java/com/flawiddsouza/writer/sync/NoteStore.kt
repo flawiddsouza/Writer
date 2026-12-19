@@ -166,7 +166,13 @@ class NoteStore private constructor(private val helper: SQLiteOpenHelper) {
                 title.isEmpty() && content.isEmpty() -> {}
                 else -> {
                     val mergedTitle = Merge.mergeText(openedTitle, title, current.title)
-                    val mergedContent = Merge.mergeText(openedContent, content, current.content)
+                    // Lines added at the end meanwhile, such as by the share target, go after what
+                    // was typed. A line-by-line merge calls them a conflict when the typing changed
+                    // the note's last line, which is where the editor puts the cursor.
+                    val mergedContent = Merge.mergeText(openedContent, content, current.content).let { merged ->
+                        val appended = if (merged.conflict) linesAppended(openedContent, current.content) else null
+                        if (appended == null) merged else Merge.TextResult(withLines(content, appended), false)
+                    }
                     if (mergedTitle.conflict || mergedContent.conflict) {
                         insertNote(conflictTitle(title), content, current.categoryId)
                     } else if (mergedTitle.text != current.title || mergedContent.text != current.content) {
@@ -263,6 +269,40 @@ class NoteStore private constructor(private val helper: SQLiteOpenHelper) {
             setState("merge_categories_by_name", "1")
         }
         changed()
+    }
+
+    // What has not reached the server, for the sign-out warning: notes and categories added,
+    // changed or deleted here. Signing out loses these changes.
+    fun unsyncedCount(): Int = count(
+        "SELECT (SELECT count(*) FROM entries WHERE dirty = 1) + (SELECT count(*) FROM categories WHERE dirty = 1) + (SELECT count(*) FROM sync_deleted)"
+    )
+
+    private fun count(sql: String, vararg args: String): Int =
+        db.rawQuery(sql, args).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    // Signing out of an encrypted account: every note, category and sync record goes.
+    fun clearAll() {
+        transaction {
+            delete("entries", null, null)
+            delete("categories", null, null)
+            delete("sync_deleted", null, null)
+            delete("sync_bases", null, null)
+            delete("sync_state", null, null)
+        }
+    }
+
+    // Adds a line at the end of a note, as the share target does. Returns false when the note is
+    // gone, such as deleted by sync meanwhile.
+    fun appendLine(localId: Long, line: String): Boolean {
+        val found = transaction {
+            val current = noteBy("_id", localId.toString()) ?: return@transaction false
+            updateNote(current, current.title, withLines(current.content, line))
+            true
+        }
+        if (found) {
+            changed()
+        }
+        return found
     }
 
     private fun SQLiteDatabase.forgetServer() {
@@ -574,5 +614,25 @@ class NoteStore private constructor(private val helper: SQLiteOpenHelper) {
         fun parseIsoTime(text: String): Date = Date.from(Instant.parse(text))
 
         fun conflictTitle(title: String) = if (title.isEmpty()) "Conflict" else "Conflict: $title"
+
+        private fun endsLine(text: String) = text.isEmpty() || text.endsWith("\n") || text.endsWith("\r")
+
+        // `content` with `lines` after it, on a line of their own, as appendLine adds them
+        internal fun withLines(content: String, lines: String) = content + (if (endsLine(content)) "" else "\n") + lines
+
+        // The lines `current` has after the end of `opened`, as withLines adds them, or null when
+        // it differs from `opened` in any other way.
+        internal fun linesAppended(opened: String, current: String): String? {
+            if (!current.startsWith(opened)) {
+                return null
+            }
+            val rest = current.substring(opened.length)
+            val lines = when {
+                endsLine(opened) -> rest
+                rest.startsWith("\n") -> rest.substring(1)
+                else -> return null
+            }
+            return lines.ifEmpty { null }
+        }
     }
 }

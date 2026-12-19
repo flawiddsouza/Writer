@@ -14,8 +14,11 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NavUtils
+import com.flawiddsouza.writer.attachments.AttachmentMessages
+import com.flawiddsouza.writer.attachments.Attachments
 import com.flawiddsouza.writer.sync.SyncManager
 
 // Signing in to a Quick Note account, the sync status, and the account actions Quick Note's own
@@ -36,6 +39,23 @@ class SettingsSyncActivity : AppCompatActivity(), SyncManager.Listener {
     }
 
     private val showSyncing = Runnable { render() }
+
+    // The line about attachments not on the server yet, read off the main thread. Attachments
+    // tells its listeners of every upload status change, so the line goes once they upload.
+    private val renderUploads = Runnable {
+        Attachments.readExecutor.execute {
+            val (waiting, refused) = Attachments.store.uploadCounts()
+            main.post {
+                if (!isDestroyed) {
+                    view<TextView>(R.id.sync_attachments).apply {
+                        val line = AttachmentMessages.uploads(waiting, refused)
+                        text = line
+                        visibility = if (line == null) View.GONE else View.VISIBLE
+                    }
+                }
+            }
+        }
+    }
 
     private enum class Form { SIGN_IN, REGISTER, RESET }
 
@@ -96,12 +116,14 @@ class SettingsSyncActivity : AppCompatActivity(), SyncManager.Listener {
     override fun onStart() {
         super.onStart()
         SyncManager.addListener(this)
+        Attachments.addPreparingListener(renderUploads)
         main.post(tick)
     }
 
     override fun onStop() {
         super.onStop()
         SyncManager.removeListener(this)
+        Attachments.removePreparingListener(renderUploads)
         main.removeCallbacks(tick)
         main.removeCallbacks(showSyncing)
     }
@@ -145,6 +167,8 @@ class SettingsSyncActivity : AppCompatActivity(), SyncManager.Listener {
             view<View>(R.id.form_sign_in).visibility = if (form == Form.SIGN_IN) View.VISIBLE else View.GONE
             view<View>(R.id.form_register).visibility = if (form == Form.REGISTER) View.VISIBLE else View.GONE
             view<View>(R.id.form_reset).visibility = if (form == Form.RESET) View.VISIBLE else View.GONE
+            // while an action runs, such as a sign out still clearing the device, these would do nothing
+            listOf(R.id.sign_in_button, R.id.register_button, R.id.reset_button).forEach { view<Button>(it).isEnabled = !busy }
             return
         }
 
@@ -163,6 +187,7 @@ class SettingsSyncActivity : AppCompatActivity(), SyncManager.Listener {
             text = if (failing) "Last attempt ${ago(failedAt)} failed: ${SyncManager.lastFailure}" else null
             visibility = if (failing) View.VISIBLE else View.GONE
         }
+        renderUploads.run()
 
         // A sync that ends within half a second shows nothing, so routine syncs do not flash the button.
         val syncingFor = if (SyncManager.syncingSince == 0L) -1L else System.currentTimeMillis() - SyncManager.syncingSince
@@ -313,13 +338,52 @@ class SettingsSyncActivity : AppCompatActivity(), SyncManager.Listener {
             })
     }
 
+    // Signing out of an encrypted account deletes this device's notes and attachments, since they
+    // are stored decrypted here, after naming what has not synced (design.md in the quick-note
+    // repository, Logging out). Without encryption they stay.
     private fun confirmSignOut() {
-        AlertDialog.Builder(this)
-            .setTitle("Sign out of ${SyncManager.email}?")
-            .setMessage("Your notes stay on this device but stop syncing. The account keeps its notes.")
-            .setPositiveButton("Sign out") { _, _ -> SyncManager.signOut() }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        if (!SyncManager.encrypted) {
+            AlertDialog.Builder(this)
+                .setTitle("Sign out of ${SyncManager.email}?")
+                .setMessage("Your notes stay on this device but stop syncing. The account keeps its notes.")
+                .setPositiveButton("Sign out") { _, _ -> signOut() }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+            return
+        }
+        Thread {
+            val warning = SyncManager.signOutWarning()
+            main.post {
+                if (isDestroyed) return@post
+                AlertDialog.Builder(this)
+                    .setTitle("Sign out of ${SyncManager.email}?")
+                    .setMessage(warning.message)
+                    .setPositiveButton(if (warning.anythingAtRisk) "Sign out anyway" else "Sign out") { _, _ -> signOut() }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun signOut() {
+        val button = view<Button>(R.id.sign_out)
+        busy = true
+        button.isEnabled = false
+        SyncManager.signOut { error ->
+            busy = false
+            if (isDestroyed) {
+                if (error != null) Toast.makeText(applicationContext, error, Toast.LENGTH_LONG).show()
+                return@signOut
+            }
+            render()
+            if (error != null) {
+                AlertDialog.Builder(this)
+                    .setTitle("Not everything was deleted")
+                    .setMessage(error)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+            }
+        }
     }
 
     private fun confirmEncryption() {

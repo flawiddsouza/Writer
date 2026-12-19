@@ -7,14 +7,19 @@ import androidx.appcompat.app.ActionBar;
 import androidx.appcompat.app.ActionBar.LayoutParams;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.preference.PreferenceManager;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.Toast;
+
+import com.flawiddsouza.writer.attachments.EditorAttachments;
+import com.flawiddsouza.writer.attachments.NoteEditText;
 
 public class EditorActivity extends AppCompatActivity {
 
     private EditText title;
-    private EditText editText;
+    private NoteEditText editText;
     private android.view.View scanlinesOverlay;
     private android.view.View chromaticOverlay;
     private boolean edit;
@@ -22,6 +27,7 @@ public class EditorActivity extends AppCompatActivity {
     private long id;
     WriterDatabaseHandler handler;
     Entry thisEntry;
+    private EditorAttachments attachments;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -36,11 +42,13 @@ public class EditorActivity extends AppCompatActivity {
         LayoutParams layoutParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT); // Why? See: http://stackoverflow.com/a/23399652/4932305
         actionBar.setCustomView(view, layoutParams);
 
-        title = (EditText) findViewById(R.id.actionBarTitle);
-        editText = (EditText) findViewById(R.id.editText);
+        title = (EditText) view.findViewById(R.id.actionBarTitle);
+        editText = (NoteEditText) findViewById(R.id.editText);
         scanlinesOverlay = findViewById(R.id.scanlines_overlay);
         chromaticOverlay = findViewById(R.id.chromatic_overlay);
         handler = WriterDatabaseHandler.getInstance(this);
+        // registers the photo picker, which has to happen before the activity starts
+        attachments = new EditorAttachments(this, editText, (ImageButton) view.findViewById(R.id.attachButton));
 
         Bundle bundle = getIntent().getExtras();
         edit = bundle.getBoolean("edit");
@@ -71,6 +79,8 @@ public class EditorActivity extends AppCompatActivity {
 
         // Privacy Mode
         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(this);
+        // pictures in the note fade with its text
+        int attachmentAlpha = 255;
         if(preferences.getBoolean("Privacy_Mode_Boolean", false)) {
             boolean opacityEnabled = preferences.getBoolean("Privacy_Mode_Opacity_Enabled", false);
             boolean shadowEnabled = preferences.getBoolean("Privacy_Mode_Shadow_Enabled", false);
@@ -102,6 +112,7 @@ public class EditorActivity extends AppCompatActivity {
                 int baseShadowAlpha = 60 + (int)(shadowIntensity / 2.8f);
                 shadowAlpha = (int)(baseShadowAlpha * (255 - opacityIntensity) / 255.0f);
             }
+            attachmentAlpha = textAlpha > 0 ? textAlpha : shadowAlpha;
 
             // Apply shadow if enabled
             if (shadowEnabled && shadowAlpha > 0) {
@@ -147,6 +158,8 @@ public class EditorActivity extends AppCompatActivity {
             }
         }
 
+        attachments.start(attachmentAlpha);
+
         // Handle back button press
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -168,6 +181,15 @@ public class EditorActivity extends AppCompatActivity {
                 finish();
             }
         });
+    }
+
+    // Ctrl+I attaches an image or video, only while Writer can attach
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if(attachments != null && attachments.handleKey(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

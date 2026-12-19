@@ -13,6 +13,8 @@ import android.view.ViewGroup;
 import android.widget.CursorAdapter;
 import android.widget.TextView;
 
+import com.flawiddsouza.writer.attachments.AttachmentFormat;
+
 public class EntryCursorAdapter extends CursorAdapter {
 
     private String title;
@@ -77,8 +79,10 @@ public class EntryCursorAdapter extends CursorAdapter {
             TextView tvTitle = (TextView) view.findViewById(R.id.text1);
             TextView tvBody = (TextView) view.findViewById(R.id.text2);
 
-            String bodyWithoutLineBreaks = body.replace("\n", "").replace("\r", "");
-            tvTitle.setText(title);
+            // a reference line holds its attachment's key, so it shows as [attachment], swapped
+            // before the text is cut short
+            String bodyWithoutLineBreaks = withoutKeys(body).replace("\n", "").replace("\r", "");
+            tvTitle.setText(withoutKeys(title));
             tvBody.setText(bodyWithoutLineBreaks);
 
             // Reset styles
@@ -101,7 +105,7 @@ public class EntryCursorAdapter extends CursorAdapter {
         } else if (!title.isEmpty() && body.isEmpty()) { // if title is not empty
             TextView tvTitle = (TextView) view.findViewById(R.id.text1);
 
-            tvTitle.setText(title);
+            tvTitle.setText(withoutKeys(title));
             tvTitle.setTypeface(null, Typeface.NORMAL);
             tvTitle.setTextColor(Color.BLACK);
             tvTitle.setShadowLayer(0, 0, 0, Color.TRANSPARENT);
@@ -118,7 +122,7 @@ public class EntryCursorAdapter extends CursorAdapter {
         } else if (title.isEmpty() && !body.isEmpty()) { // if body is not empty
             TextView tvBody = (TextView) view.findViewById(R.id.text1);
 
-            tvBody.setText(body);
+            tvBody.setText(withoutKeys(body));
 
             tvBody.setTypeface(null, Typeface.NORMAL);
             tvBody.setTextColor(Color.BLACK);
@@ -134,6 +138,10 @@ public class EntryCursorAdapter extends CursorAdapter {
             }
         }
 
+    }
+
+    private static String withoutKeys(String text) {
+        return AttachmentFormat.INSTANCE.withoutKeys(text);
     }
 
     private void applyPrivacyMode(Context context, SharedPreferences preferences,

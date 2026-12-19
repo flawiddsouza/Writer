@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import androidx.preference.PreferenceManager;
 
+import com.flawiddsouza.writer.attachments.Attachments;
 import com.flawiddsouza.writer.sync.SyncManager;
 
 public class Writer extends Application {
@@ -13,6 +14,8 @@ public class Writer extends Application {
     public void onCreate() {
         super.onCreate();
         migratePrivacyFade();
+        // before sync, which hands the upload queue its session
+        Attachments.INSTANCE.init(this);
         SyncManager.init(this);
     }
 

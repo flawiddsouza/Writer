@@ -15,14 +15,19 @@ android {
             storePassword = keystoreProperties['storePassword']
         }
     }
-    compileSdkVersion = 34
+    // Media3 needs a newer compile SDK. Writer still targets 34 (see docs/attachments/design.md
+    // in the quick-note repository, Writer)
+    compileSdkVersion = 36
     defaultConfig {
         applicationId = "com.flawiddsouza.writer"
-        minSdkVersion = 28
+        // Android 14, the owner's choice for attachments: WebP lossy, the photo picker and
+        // user-initiated data transfer jobs
+        minSdkVersion = 34
         targetSdkVersion = 34
         versionCode = 3
         versionName = "1.2.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // points the app at an address nothing answers, so no device test reaches a real server
+        testInstrumentationRunner = "com.flawiddsouza.writer.WriterTestRunner"
         vectorDrawables.useSupportLibrary = true
         // the Quick Note server notes sync with; build with -PquickNoteApiUrl=http://10.0.2.2:6943
         // to use a local one from the emulator
@@ -57,6 +62,9 @@ dependencies {
     androidTestImplementation('androidx.test.espresso:espresso-core:3.5.1', {
         exclude group: 'com.android.support', module: 'support-annotations'
     })
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'com.google.android.material:material:1.11.0'
     implementation 'androidx.preference:preference:1.2.1'
@@ -64,6 +72,13 @@ dependencies {
     implementation 'androidx.vectordrawable:vectordrawable:1.1.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.lifecycle:lifecycle-process:2.6.2'
+    implementation 'androidx.activity:activity:1.9.3'
+    // attachments: video re-encoding and playback
+    implementation 'androidx.media3:media3-transformer:1.11.1'
+    implementation 'androidx.media3:media3-effect:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-ui:1.11.1'
+    implementation 'androidx.media3:media3-inspector:1.11.1'
     testImplementation 'junit:junit:4.13.2'
     // Android's own org.json is only a stub in local unit tests
     testImplementation 'org.json:json:20180813'

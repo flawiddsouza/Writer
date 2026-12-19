@@ -47,4 +47,8 @@
     <string name="sync_encrypting">Encrypting…</string>
     <string name="sync_connect_first">Connect first</string>
     <string name="sync_passwords_differ">The two passwords do not match.</string>
+
+    <string name="attach">Attach image or video</string>
+    <string name="attach_tooltip">Attach image or video (Ctrl+I)</string>
+    <string name="share_target_label">Add to Writer</string>
 </resources>

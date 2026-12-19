@@ -1,11 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android's cloud backup and device transfer from Android 12. The Quick Note sign in
-     (password or key) stays on the device, so a restored phone signs in again. -->
+     (password or key) stays on the device, so a restored phone signs in again. Attachments stay
+     out of both: they are on the account's server, the backup holds 25 MB per app, and part files
+     that arrived without their attachments.db rows would have no state to upload from. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="quick_note_sync.xml" />
+        <exclude domain="file" path="attachments/" />
+        <exclude domain="database" path="attachments.db" />
+        <exclude domain="database" path="attachments.db-journal" />
+        <exclude domain="database" path="attachments.db-wal" />
+        <exclude domain="database" path="attachments.db-shm" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="quick_note_sync.xml" />
+        <exclude domain="file" path="attachments/" />
+        <exclude domain="database" path="attachments.db" />
+        <exclude domain="database" path="attachments.db-journal" />
+        <exclude domain="database" path="attachments.db-wal" />
+        <exclude domain="database" path="attachments.db-shm" />
     </device-transfer>
 </data-extraction-rules>

@@ -293,6 +293,16 @@
                     android:text="@string/sync_sign_out" />
             </LinearLayout>
 
+            <!-- attachments not on the server yet, shown only while there are any. Below the
+                 buttons, so its coming and going does not move them. -->
+            <TextView
+                android:id="@+id/sync_attachments"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
             <!-- Change password -->
             <LinearLayout
                 android:id="@+id/form_change_password"

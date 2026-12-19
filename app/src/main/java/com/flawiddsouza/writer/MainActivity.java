@@ -30,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.Toast;
 
+import com.flawiddsouza.writer.attachments.AttachmentFormat;
 import com.flawiddsouza.writer.sync.SyncManager;
 
 import java.text.SimpleDateFormat;
@@ -338,8 +339,9 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
                 sendIntent.setType("text/plain");
                 startActivity(Intent.createChooser(sendIntent, "Share Note"));
             } else if (item.getTitle() == "Delete") {
+                // named as the list shows it, so a reference line's key never shows
                 new AlertDialog.Builder(MainActivity.this)
-                        .setTitle(thisEntry.title.isEmpty() ? "Delete this note?" : "Delete \"" + thisEntry.title + "\"?")
+                        .setTitle(thisEntry.title.isEmpty() ? "Delete this note?" : "Delete \"" + AttachmentFormat.INSTANCE.withoutKeys(thisEntry.title) + "\"?")
                         .setMessage(SyncManager.getSignedIn() ? deletedEverywhere("It is").trim() : null)
                         .setPositiveButton("Delete", (dialog, whichButton) -> {
                             handler.deleteEntry(activeListItem.id);
@@ -384,13 +386,9 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
         }
     }
 
+    // never matches the key inside a reference line (NoteSearch)
     public Cursor createEntriesCursorFiltered(CharSequence searchString) {
-        SQLiteDatabase db = handler.getReadableDatabase();
-        if (activeCategory == -1) {
-            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id IS NULL) WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC", new String[]{ '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
-        } else {
-            return db.rawQuery("SELECT * FROM (SELECT * FROM entries WHERE category_id = (SELECT sync_id FROM categories WHERE _id = ?)) WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory), '%' + searchString.toString() + '%', '%' + searchString.toString() + '%' });
-        }
+        return NoteSearch.search(handler.getReadableDatabase(), activeCategory, searchString.toString());
     }
 
     public Cursor createCategoriesCursor() {

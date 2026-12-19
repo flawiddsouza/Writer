@@ -1,5 +1,6 @@
 package com.flawiddsouza.writer.sync
 
+import androidx.annotation.VisibleForTesting
 import com.flawiddsouza.writer.BuildConfig
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -15,8 +16,12 @@ class ApiException(val status: Int, message: String) : Exception(message)
 
 // The Quick Note API, the same server the Quick Note web app uses.
 object QuickNoteApi {
-    val apiUrl: String = BuildConfig.QUICK_NOTE_API_URL
-    val websocketUrl: String = apiUrl.replaceFirst("http", "ws")
+    // The device tests' runner points it at an address nothing answers before the app starts, so
+    // no test reaches a real server.
+    @Volatile
+    var apiUrl: String = BuildConfig.QUICK_NOTE_API_URL
+        @VisibleForTesting set
+    val websocketUrl: String get() = apiUrl.replaceFirst("http", "ws")
 
     // a first pull can carry a whole library, and a slow phone network takes a while with it
     val client: OkHttpClient = OkHttpClient.Builder()

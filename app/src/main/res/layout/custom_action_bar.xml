@@ -7,9 +7,22 @@
     <EditText
         android:id="@+id/actionBarTitle"
         android:inputType="text"
+        android:imeOptions="flagNoExtractUi"
         android:textColor="@android:color/white"
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
+        android:layout_weight="1"
         android:layout_height="match_parent"
         android:background="@android:color/transparent"/>
+
+    <!-- shown only while Writer can attach: signed in to an encrypted account with attachments on -->
+    <ImageButton
+        android:id="@+id/attachButton"
+        android:layout_width="48dp"
+        android:layout_height="match_parent"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/attach"
+        android:tooltipText="@string/attach_tooltip"
+        android:src="@drawable/ic_attach_file_white_24dp"
+        android:visibility="gone" />
 
 </LinearLayout>
