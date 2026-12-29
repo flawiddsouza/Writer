@@ -3,6 +3,7 @@ package com.flawiddsouza.writer.attachments
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -23,7 +24,10 @@ import android.os.SystemClock
 import android.text.style.ImageSpan
 import android.util.Log
 import android.util.TypedValue
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.core.app.ActivityOptionsCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -1969,40 +1973,60 @@ class DeviceAttachmentTest {
         }
     }
 
-    // Before Android's prompt for notifications at the first video, Writer says why. Not now
-    // skips the prompt and counts as asked. Needs the permission not granted yet, as on a fresh
-    // emulator: granting it here could not be undone without ending the test's own process.
+    // Before Android's prompt for notifications at the first video, Writer says why. Not now skips the
+    // prompt and counts as asked, and Continue asks Android for it. Android cannot take the permission
+    // back without ending the test's own process, so the editor is told it is not granted, whatever ran
+    // here before, and its requests to Android are only noted: Android skips its prompt for a permission
+    // it has granted already.
     @Test
     fun theFirstVideoSaysWhyBeforeAskingForNotifications() {
-        requireFreshDevice(
-            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED,
-            "Writer may post notifications here")
         val prefs = context.getSharedPreferences("attachments", Context.MODE_PRIVATE)
         val askedBefore = prefs.getBoolean("asked_notifications", false)
-        prefs.edit().putBoolean("asked_notifications", false).commit()
+        val requests = RequestsNoted()
         val scenario = ActivityScenario.launch<EditorActivity>(Intent(context, EditorActivity::class.java).putExtra("edit", false).putExtra("activeCategory", 1L))
         try {
             lateinit var activity: EditorActivity
             scenario.onActivity { activity = it }
+            val base = ContextWrapper::class.java.getDeclaredField("mBase").apply { isAccessible = true }
+            onMain { base.set(activity, NotificationsNotGranted(activity.baseContext)) }
             val attachments = EditorActivity::class.java.getDeclaredField("attachments").apply { isAccessible = true }.get(activity)
             val take = EditorAttachments::class.java.getDeclaredMethod("take", EditorAttachments.Batch::class.java).apply { isAccessible = true }
-            onMain { take.invoke(attachments, EditorAttachments.Batch(emptyList(), emptyList(), video = true, replacing = null)) }
-            waitFor("Writer's own reason", 10) {
-                shown("Show video progress?") && shown("Videos are converted before they upload. Writer can show their progress in a notification, even after you leave Writer.")
+            EditorAttachments::class.java.getDeclaredField("notificationPermission").apply { isAccessible = true }.set(attachments, requests)
+            for ((answer, asks) in listOf("Not now" to emptyList(), "Continue" to listOf(android.Manifest.permission.POST_NOTIFICATIONS))) {
+                prefs.edit().putBoolean("asked_notifications", false).commit()
+                assertTrue(Attachments.shouldAskNotifications(activity))
+                onMain { take.invoke(attachments, EditorAttachments.Batch(emptyList(), emptyList(), video = true, replacing = null)) }
+                waitFor("Writer's own reason", 10) {
+                    shown("Show video progress?") && shown("Videos are converted before they upload. Writer can show their progress in a notification, even after you leave Writer.")
+                }
+                assertEquals("Android is asked only after Continue", emptyList<String>(), requests.asked)
+                assertTrue(waitForNode(answer).performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+                waitFor("the reason to close", 10) { !shown("Show video progress?") }
+                Thread.sleep(1500)
+                assertEquals("asked of Android after $answer", asks, requests.asked)
+                assertTrue("asked once", prefs.getBoolean("asked_notifications", false))
+                assertFalse(Attachments.shouldAskNotifications(activity))
             }
-            assertTrue(shown("Continue"))
-            assertFalse("Android's prompt waits for Continue", shown("Allow"))
-            val notNow = waitForNode("Not now")
-            assertTrue(notNow.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
-            waitFor("the reason to close", 10) { !shown("Show video progress?") }
-            Thread.sleep(1500)
-            assertFalse("Not now skips Android's prompt", shown("Allow"))
-            assertTrue("asked once", prefs.getBoolean("asked_notifications", false))
-            assertFalse(Attachments.shouldAskNotifications(context))
         } finally {
             scenario.close()
             prefs.edit().putBoolean("asked_notifications", askedBefore).commit()
         }
+    }
+
+    // a context for which Writer may not post notifications
+    private class NotificationsNotGranted(base: Context) : ContextWrapper(base) {
+        override fun checkSelfPermission(permission: String) =
+            if (permission == android.Manifest.permission.POST_NOTIFICATIONS) PackageManager.PERMISSION_DENIED else super.checkSelfPermission(permission)
+    }
+
+    // stands in for the editor's launcher of Android's permission prompt
+    private class RequestsNoted : ActivityResultLauncher<String>() {
+        val asked = ArrayList<String>()
+        override val contract = ActivityResultContracts.RequestPermission()
+        override fun launch(input: String, options: ActivityOptionsCompat?) {
+            asked.add(input)
+        }
+        override fun unregister() {}
     }
 
     private fun waitForNode(text: String): android.view.accessibility.AccessibilityNodeInfo {
@@ -2495,8 +2519,8 @@ class DeviceAttachmentTest {
     }
 
     // Headers are read with Android's own org.json, which the JVM tests replace with another
-    // build: integers only for defined fields, and a header nested past format.md's 512 is a
-    // broken header rather than a stack overflow.
+    // build: integers only for defined fields, and a header nested deeper than org.json can go on the
+    // threads that read attachments is a broken header rather than a crash.
     @Test
     fun headersReadWithAndroidsOrgJson() {
         fun header(extra: String) = AttachmentFormat.parseHeader("{\"type\":\"image/webp\",\"width\":1,\"height\":1$extra}".toByteArray())
@@ -2507,10 +2531,14 @@ class DeviceAttachmentTest {
             }.exceptionOrNull()
             assertTrue("$width: $error", error is AttachmentFormat.FormatError)
         }
-        AttachmentFormat.checkImageHeader(header(",\"x\":" + "[".repeat(511) + "]".repeat(511)))
-        for (depth in listOf(512, 30000)) {
-            val error = runCatching { header(",\"x\":" + "[".repeat(depth) + "]".repeat(depth)) }.exceptionOrNull()
-            assertTrue("$depth: $error", error is AttachmentFormat.FormatError)
+        AttachmentFormat.checkImageHeader(header(",\"x\":" + "[".repeat(100) + "]".repeat(100)))
+        // many brackets side by side are not deep
+        AttachmentFormat.checkImageHeader(header(",\"x\":[" + "{\"y\":[]},".repeat(3000) + "null]"))
+        for ((open, close, depth) in listOf(Triple("[", "]", 30000), Triple("{\"y\":", "}", 10000))) {
+            val error = Attachments.readExecutor.submit<Throwable?> {
+                runCatching { header(",\"x\":" + open.repeat(depth) + "null" + close.repeat(depth)) }.exceptionOrNull()
+            }.get()
+            assertTrue("$open $depth: $error", error is AttachmentFormat.FormatError)
         }
     }
 }

@@ -311,15 +311,25 @@ class AttachmentFormatTest {
         assertFormatError() { AttachmentFormat.parseHeader(bytes("")) }
     }
 
-    // A header holds up to 65,535 bytes, enough to nest tens of thousands deep, which would
-    // overflow the stack of a parser that recurses. Past Writer's own cap of 512 it is a broken header.
+    // A header holds up to 65,535 bytes, enough to nest tens of thousands deep, which overflows the
+    // stack of a parser that recurses. That is a broken header, not a crash. The thread's stack is
+    // small, so that the PC's parser overflows at these depths too.
     @Test
     fun refusesAHeaderNestedTooDeep() {
         val image = { extra: String -> AttachmentFormat.parseHeader(bytes("{\"type\":\"image/webp\",\"width\":1,\"height\":1,\"x\":$extra}")) }
-        AttachmentFormat.checkImageHeader(image("[".repeat(511) + "]".repeat(511)))
-        assertFormatError("deep") { image("[".repeat(512) + "]".repeat(512)) }
-        assertFormatError("deep") { image("[".repeat(30000) + "]".repeat(30000)) }
-        assertFormatError("deep") { image("{\"y\":".repeat(30000) + "null" + "}".repeat(30000)) }
+        var failed: Throwable? = null
+        Thread(null, {
+            AttachmentFormat.checkImageHeader(image("[".repeat(100) + "]".repeat(100)))
+            assertFormatError("deep") { image("[".repeat(30000) + "]".repeat(30000)) }
+            assertFormatError("deep") { image("{\"y\":".repeat(10000) + "null" + "}".repeat(10000)) }
+        }, "small stack", 256 * 1024).apply {
+            setUncaughtExceptionHandler { _, e -> failed = e }
+            start()
+            join()
+        }
+        failed?.let { throw it }
+        // many brackets side by side are not deep
+        AttachmentFormat.checkImageHeader(image("[" + "{\"y\":[]},".repeat(3000) + "null]"))
         // a defined field nested deeper than it belongs is refused, not taken
         assertFormatError("Preview frame size") {
             AttachmentFormat.checkVideoHeader(AttachmentFormat.parseHeader(bytes(

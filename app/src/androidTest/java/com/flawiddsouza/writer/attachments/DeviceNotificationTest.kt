@@ -21,8 +21,7 @@ import java.io.File
 
 // What the notifications say while a video is made and while the upload job waits for it. They
 // show only while Writer may post notifications, so these tests grant that, which cannot be taken
-// back without ending the test's own process. Run them after DeviceAttachmentTest, whose
-// theFirstVideoSaysWhyBeforeAskingForNotifications needs it not granted yet.
+// back without ending the test's own process.
 @RunWith(AndroidJUnit4::class)
 class DeviceNotificationTest {
     private val tag = "WriterDeviceCheck"

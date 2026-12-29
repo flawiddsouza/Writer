@@ -209,14 +209,11 @@ object AttachmentFormat {
 
     class FormatError(message: String) : Exception(message)
 
-    // Writer's own cap on how deep a header's arrays and objects nest. format.md says only that a
-    // header nested deeper than the reader's parser goes is broken.
-    private const val NESTING_MAX = 512
-
     // The header's top-level fields, read with org.json. Integers come back as Int or Long, other
-    // numbers as Double or BigDecimal, which the field checks refuse. org.json recurses once per
-    // level of nesting, so a header with more than NESTING_MAX opening brackets anywhere, strings
-    // included, is refused before it is parsed and never overflows the stack.
+    // numbers as Double or BigDecimal, which the field checks refuse. org.json recurses for every level
+    // of nesting. How deep it gets before the stack is full depends on the device and the build, and is
+    // far less in a debug build. format.md calls a header nested deeper than that broken, so the
+    // overflow is caught here, where nothing else holds on to what was half read.
     fun parseHeader(bytes: ByteArray): Map<String, Any?> {
         val text = try {
             Charsets.UTF_8.newDecoder()
@@ -226,13 +223,12 @@ object AttachmentFormat {
         } catch (e: CharacterCodingException) {
             throw FormatError("Header is not UTF-8")
         }
-        if (text.count { it == '{' || it == '[' } > NESTING_MAX) {
-            throw FormatError("Header nests too deep")
-        }
         val value = try {
             JSONTokener(text).nextValue()
         } catch (e: JSONException) {
             throw FormatError("Header is not JSON")
+        } catch (e: StackOverflowError) {
+            throw FormatError("Header nests too deep")
         }
         return fields(value) ?: throw FormatError("Header is not an object")
     }
