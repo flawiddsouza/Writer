@@ -109,7 +109,6 @@ class AttachmentEditor(
         if (width > 0 && width != lastWidth) {
             lastWidth = width
             shown.values.forEach { it.resize() }
-            showCursorAfterRebuild()
         }
     }
 
@@ -178,9 +177,6 @@ class AttachmentEditor(
             if (wanted[range]?.key == span.shown.key && shown[span.shown.key] === span.shown) {
                 wanted.remove(range)
             } else {
-                if (shown[span.shown.key] !== span.shown) {
-                    rebuilt = true
-                }
                 text.removeSpan(span)
             }
         }
@@ -195,22 +191,12 @@ class AttachmentEditor(
             added.add(item)
         }
         added.distinct().forEach { it.resize() }
-        showCursorAfterRebuild()
     }
 
-    // The text was laid out with the old editor's spans, at their old size, such as a portrait
-    // window's, and scrolled to the cursor then. The new spans can be shorter, which leaves the
-    // view scrolled past the text and blank, so once they have their size the cursor is shown.
-    private var rebuilt = false
-
-    private fun showCursorAfterRebuild() {
-        if (rebuilt && availableWidth() > 0) {
-            rebuilt = false
-            editText.post { editText.bringPointIntoView(editText.selectionEnd) }
-        }
-    }
-
-    // after a picture changes size, the lines holding it are laid out again
+    // After a picture changes size, the lines holding it are laid out again. That moves the text
+    // below them, and can leave the view scrolled past the end of the note and blank, such as after
+    // turning the phone, when the new pictures are shorter. So the view goes back to where the user
+    // scrolled, or to the cursor (NoteEditText.showAgain).
     private fun refresh(item: Shown) {
         if (destroyed) {
             return
@@ -223,6 +209,13 @@ class AttachmentEditor(
                 text.removeSpan(span)
                 text.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
+        }
+        // During a layout, such as the first one after turning the phone, Android would keep the
+        // cursor's place for the next layout, and jump there once the keyboard opens.
+        if (editText.isInLayout) {
+            noteText.post { noteText.showAgain() }
+        } else {
+            noteText.showAgain()
         }
         editText.invalidate()
     }

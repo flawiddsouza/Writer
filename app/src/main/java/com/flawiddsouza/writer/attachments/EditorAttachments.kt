@@ -180,9 +180,10 @@ class EditorAttachments(
         val (from, to) = AttachmentFormat.insertRange(selection(), replacing)
         val insert = AttachmentFormat.linesInsert(text, from, to, lines)
         text.replace(from, to, insert.text)
+        // before the lines are drawn, which shows the cursor's place
+        editText.setSelection(insert.cursor)
         // drawn at once, at their shape, so the cursor is kept in view below them
         shown.rescan()
-        editText.setSelection(insert.cursor)
         // the keyboard stays with the title when the user went on typing there meanwhile
         if (activity.currentFocus !is EditText) {
             editText.requestFocus()
