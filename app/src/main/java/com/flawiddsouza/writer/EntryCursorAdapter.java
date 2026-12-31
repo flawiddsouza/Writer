@@ -6,6 +6,7 @@ import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.util.LongSparseArray;
 import androidx.preference.PreferenceManager;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -17,18 +18,43 @@ import com.flawiddsouza.writer.attachments.AttachmentFormat;
 
 public class EntryCursorAdapter extends CursorAdapter {
 
+    // What the list's cursor holds of each note. It holds no note's text, so reading the list takes
+    // the same time however long the notes are. A row reads its own note's text when it first shows, and
+    // keeps only the start of it.
+    public static final String COLUMNS = "_id, title";
+
+    // Far more than a row's one or two lines show at any width, so the cut changes nothing seen.
+    private static final int BODY_START_LENGTH = 1000;
+
+    private final WriterDatabaseHandler handler;
     private String title;
-    private String body;
+    // the start of the row's text, with its keys swapped out (AttachmentFormat.listStart)
+    private String bodyStart;
+    // by note id, for the cursor the list shows now
+    private final LongSparseArray<String> bodyStarts = new LongSparseArray<>();
     private ColorStateList text2ColorsDefault;
 
     public EntryCursorAdapter(Context context, Cursor cursor) {
         super(context, cursor, 0);
+        handler = WriterDatabaseHandler.getInstance(context);
+    }
+
+    // a new cursor is the notes read again, so each row reads its text again too
+    @Override
+    public Cursor swapCursor(Cursor newCursor) {
+        bodyStarts.clear();
+        return super.swapCursor(newCursor);
     }
 
     private int getItemViewType(Cursor cursor) {
         title = cursor.getString(cursor.getColumnIndexOrThrow("title"));
-        body = cursor.getString(cursor.getColumnIndexOrThrow("body"));
-        if (title.isEmpty() || body.isEmpty()) {
+        long id = cursor.getLong(cursor.getColumnIndexOrThrow("_id"));
+        bodyStart = bodyStarts.get(id);
+        if (bodyStart == null) {
+            bodyStart = AttachmentFormat.INSTANCE.listStart(handler.getEntryBody(id), BODY_START_LENGTH);
+            bodyStarts.put(id, bodyStart);
+        }
+        if (title.isEmpty() || bodyStart.isEmpty()) {
             return 0;
         } else {
             return 1;
@@ -50,7 +76,7 @@ public class EntryCursorAdapter extends CursorAdapter {
     // you don't bind any data to the view at this point.
     @Override
     public View newView(Context context, Cursor cursor, ViewGroup parent) {
-        if(title.isEmpty() || body.isEmpty()) {
+        if(title.isEmpty() || bodyStart.isEmpty()) {
             return LayoutInflater.from(context).inflate(R.layout.list_item_1, parent, false);
         } else {
             View view = LayoutInflater.from(context).inflate(R.layout.list_item_2, parent, false);
@@ -75,13 +101,13 @@ public class EntryCursorAdapter extends CursorAdapter {
         View scanlinesOverlay = view.findViewById(R.id.scanlines_overlay);
         View chromaticOverlay = view.findViewById(R.id.chromatic_overlay);
 
-        if(!title.isEmpty() && !body.isEmpty()) { // if both are not empty
+        if(!title.isEmpty() && !bodyStart.isEmpty()) { // if both are not empty
             TextView tvTitle = (TextView) view.findViewById(R.id.text1);
             TextView tvBody = (TextView) view.findViewById(R.id.text2);
 
             // a reference line holds its attachment's key, so it shows as [attachment], swapped
             // before the text is cut short
-            String bodyWithoutLineBreaks = withoutKeys(body).replace("\n", "").replace("\r", "");
+            String bodyWithoutLineBreaks = bodyStart.replace("\n", "").replace("\r", "");
             tvTitle.setText(withoutKeys(title));
             tvBody.setText(bodyWithoutLineBreaks);
 
@@ -102,7 +128,7 @@ public class EntryCursorAdapter extends CursorAdapter {
                 if(chromaticOverlay != null) chromaticOverlay.setVisibility(View.GONE);
             }
 
-        } else if (!title.isEmpty() && body.isEmpty()) { // if title is not empty
+        } else if (!title.isEmpty() && bodyStart.isEmpty()) { // if title is not empty
             TextView tvTitle = (TextView) view.findViewById(R.id.text1);
 
             tvTitle.setText(withoutKeys(title));
@@ -119,10 +145,10 @@ public class EntryCursorAdapter extends CursorAdapter {
                 if(chromaticOverlay != null) chromaticOverlay.setVisibility(View.GONE);
             }
 
-        } else if (title.isEmpty() && !body.isEmpty()) { // if body is not empty
+        } else if (title.isEmpty() && !bodyStart.isEmpty()) { // if body is not empty
             TextView tvBody = (TextView) view.findViewById(R.id.text1);
 
-            tvBody.setText(withoutKeys(body));
+            tvBody.setText(bodyStart);
 
             tvBody.setTypeface(null, Typeface.NORMAL);
             tvBody.setTextColor(Color.BLACK);

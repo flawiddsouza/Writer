@@ -157,12 +157,12 @@ class NoteSearchTest {
         // "[attachment]", one that matches inside every key's "att:", and a query with LIKE's wildcards
         val queries = listOf("m", "me", "mee", "meet", "meeti", "meetin", "meeting", "zqxj", "attach", "[a", "ment]", "att:", "100%", "a_b", "MEETING")
         for (query in queries) {
-            assertEquals(query, expected(query), NoteSearch.search(db, -1, query).use { ids(it) })
+            assertEquals(query, expected(query), NoteSearch.search(db, -1, query, EntryCursorAdapter.COLUMNS).use { ids(it) })
         }
         // A search that copied every match into a MatrixCursor kept 24 to 25 MB here for the
         // "meeting" keystrokes. The list's own cursor keeps one window of rows in native memory.
         for (query in queries) {
-            val measured = measure(query) { NoteSearch.search(db, -1, it) }
+            val measured = measure(query) { NoteSearch.search(db, -1, it, EntryCursorAdapter.COLUMNS) }
             Log.i(tag, "SEARCH \"$query\" matches=${measured.count} ${"%.0f".format(measured.ms)} ms, " +
                 "allocated ${"%.1f".format(measured.allocatedMb)} MB, held ${"%.1f".format(measured.heldMb)} MB")
             assertTrue("\"$query\" keeps ${measured.heldMb} MB on the heap", measured.heldMb < 2.0)

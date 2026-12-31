@@ -4,7 +4,9 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -49,10 +51,24 @@ internal fun fitBox(width: Int, maxHeight: Int, shape: AttachmentFormat.Shape, d
     return maxOf(1, Math.round(ownWidth * scale).toInt()) to maxOf(1, Math.round(ownHeight * scale).toInt())
 }
 
+// The stretch of the note whose pictures are held decoded, in the text's own vertical coordinates:
+// what the view shows, and `screens` view heights above and below it, so a picture is decoded
+// before it scrolls into view. No Android, so the JVM tests run it.
+internal fun heldRange(viewTop: Int, viewHeight: Int, screens: Int): IntRange =
+    (viewTop - viewHeight * screens)..(viewTop + viewHeight + viewHeight * screens)
+
+// whether a box from `top` to `bottom` reaches into `range`
+internal fun reaches(top: Int, bottom: Int, range: IntRange) = bottom > range.first && top < range.last
+
 // Draws each whole-line attachment reference in the editor as its image, or as its video's
-// preview frame with the length and a play button: an ImageSpan over the line's text, decoded at
-// the width it is drawn. The text stays in the note, so the cursor, selection and copy treat the
-// line as one line. design.md in the quick-note repository, Showing. Quick Note's
+// preview frame with the length and a play button: an ImageSpan over the line's text keeps the
+// picture's space, and the picture is drawn over it at the size it is shown. The text stays in
+// the note, so the cursor, selection and copy treat the line as one line.
+//
+// Memory: a note can hold any number of pictures, so only those on or near the screen are held
+// decoded (heldRange), and no decrypted file stays in memory once it is decoded: a picture that
+// comes near again, or has to grow, is read from the cache on disk and decrypted again. Every
+// line keeps its picture's space either way, so the text never moves as pictures come and go. design.md in the quick-note repository, Showing. Quick Note's
 // Web-UI/src/attachments/widget.js is the reference, messages included.
 @OptIn(UnstableApi::class)
 class AttachmentEditor(
@@ -62,6 +78,9 @@ class AttachmentEditor(
     private companion object {
         const val PREPARING = "Still being prepared"
         const val CANT_SHOW = AttachmentMessages.CANT_SHOW
+        // View heights above and below the view whose pictures stay decoded. One is enough for a
+        // picture to be ready when it scrolls in, and keeps at most three views of pixels.
+        const val HELD_SCREENS = 1
         // the note under an attachment, from its entry
         fun note(entry: AttachmentStore.Entry?): String? = when (entry?.upload) {
             AttachmentStore.FULL -> "Not uploaded: storage full"
@@ -84,6 +103,8 @@ class AttachmentEditor(
     private val density = context.resources.displayMetrics.density
     private fun sp(value: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, context.resources.displayMetrics)
     private val shown = HashMap<String, Shown>()
+    // the ones asked to hold their picture, which are those on or near the screen at the last draw
+    private val held = HashSet<Shown>()
     private var destroyed = false
     private var lastWidth = 0
     // the privacy mode's strength, so a picture fades with the text
@@ -116,10 +137,29 @@ class AttachmentEditor(
     // as "Not uploaded: storage full". Runs when something finishes preparing, when an upload's
     // status changes, at every new session and every change of why there is none, such as a sign
     // in ending (Attachments tells the preparing listeners of each), and when a network comes back.
-    private val reload = Runnable { shown.values.forEach { if (it.head == null) it.load() else it.refreshNote() } }
+    private val reload = Runnable { shown.values.forEach { if (it.opened == null || it.message != null) it.load() else it.refreshNote() } }
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             Attachments.main.post(reload)
+        }
+    }
+
+    // Android asks for memory back once Writer is no longer on screen, and again once its process
+    // may be ended to make room: first the pictures off screen go, then all of them. They are
+    // decoded again at the next draw.
+    private val memory = object : ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+                hold(emptySet())
+            } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                hold(near(0).map { it.shown }.toSet())
+            }
+        }
+        override fun onConfigurationChanged(newConfig: Configuration) {}
+        @Deprecated("Deprecated in ComponentCallbacks")
+        override fun onLowMemory() {
+            // comes to the app in front too
+            hold(near(0).map { it.shown }.toSet())
         }
     }
 
@@ -130,13 +170,18 @@ class AttachmentEditor(
         Attachments.addPreparingListener(reload)
         context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         editText.setOnTouchListener(TapListener())
-        noteText.drawOver = ::outlineSelected
+        context.registerComponentCallbacks(memory)
+        noteText.drawOver = { canvas ->
+            drawPictures(canvas)
+            outlineSelected(canvas)
+        }
         rescan()
     }
 
     fun destroy() {
         destroyed = true
         noteText.drawOver = null
+        context.unregisterComponentCallbacks(memory)
         editText.removeTextChangedListener(watcher)
         editText.removeOnLayoutChangeListener(layoutListener)
         Attachments.removePreparingListener(reload)
@@ -147,9 +192,13 @@ class AttachmentEditor(
         }
         shown.values.forEach { it.release() }
         shown.clear()
+        held.clear()
     }
 
     private fun availableWidth() = editText.width - editText.totalPaddingLeft - editText.totalPaddingRight
+
+    // 60% of the window's height, the same whether or not the keyboard is open
+    private fun maxPictureHeight() = (context.resources.configuration.screenHeightDp * density * 0.6f).toInt()
 
     // Puts a span over every whole-line reference, and takes it off lines that are not one any more.
     fun rescan() {
@@ -168,6 +217,7 @@ class AttachmentEditor(
         // a line deleted from the note stops its work and lets go of its picture
         val keys = wanted.values.map { it.key }.toSet()
         shown.values.removeAll { item -> (item.key !in keys).also { if (it) item.release() } }
+        held.retainAll(shown.values.toSet())
 
         for (span in existing) {
             val range = text.getSpanStart(span) to text.getSpanEnd(span)
@@ -218,6 +268,67 @@ class AttachmentEditor(
             noteText.showAgain()
         }
         editText.invalidate()
+    }
+
+    // A line's attachment and where its box is, in the text's own vertical coordinates
+    private class Placed(val shown: Shown, val start: Int, val top: Int, val bottom: Int)
+
+    // The attachments whose boxes reach into the view, or within `screens` view heights of it
+    private fun near(screens: Int): List<Placed> {
+        val layout = editText.layout ?: return emptyList()
+        val text = editText.text
+        if (shown.isEmpty() || editText.height <= 0 || layout.lineCount == 0) {
+            return emptyList()
+        }
+        val range = heldRange(editText.scrollY - editText.totalPaddingTop, editText.height, screens)
+        val from = layout.getLineStart(layout.getLineForVertical(maxOf(0, range.first)))
+        val to = layout.getLineEnd(layout.getLineForVertical(maxOf(0, range.last)))
+        val found = ArrayList<Placed>()
+        for (span in text.getSpans(from, to, AttachmentSpan::class.java)) {
+            val start = text.getSpanStart(span)
+            if (start < 0) {
+                continue
+            }
+            val bottom = layout.getLineBottom(layout.getLineForOffset(start))
+            val top = bottom - span.shown.drawable.bounds.height()
+            if (reaches(top, bottom, range)) {
+                found.add(Placed(span.shown, start, top, bottom))
+            }
+        }
+        return found
+    }
+
+    // Only `wanted` keep or get their pictures, the rest let go of theirs
+    private fun hold(wanted: Set<Shown>) {
+        held.removeAll { item -> (item !in wanted).also { if (it) item.letGo() } }
+        held.addAll(wanted)
+    }
+
+    // Draws the pictures in view over their lines, and decides which ones stay decoded. In the
+    // view's own drawing, not the text's: Android keeps what the text drew for every line it has
+    // shown, pictures included, so a picture drawn there would stay in memory after it is let go.
+    private fun drawPictures(canvas: Canvas) {
+        val placed = near(HELD_SCREENS)
+        hold(placed.map { it.shown }.toSet())
+        val layout = editText.layout ?: return
+        val view = heldRange(editText.scrollY - editText.totalPaddingTop, editText.height, 0)
+        canvas.save()
+        // as the text is clipped: not over the padding above and below while there is more to scroll to
+        val textHeight = editText.height - editText.extendedPaddingTop - editText.extendedPaddingBottom
+        val clipTop = if (editText.scrollY == 0) 0 else editText.extendedPaddingTop + editText.scrollY
+        val clipBottom = editText.height + editText.scrollY - (if (editText.scrollY >= layout.height - textHeight) 0 else editText.extendedPaddingBottom)
+        canvas.clipRect(editText.compoundPaddingLeft + editText.scrollX, clipTop, editText.width - editText.compoundPaddingRight + editText.scrollX, clipBottom)
+        for (item in placed) {
+            item.shown.want()
+            if (!reaches(item.top, item.bottom, view)) {
+                continue
+            }
+            canvas.save()
+            canvas.translate(editText.totalPaddingLeft + layout.getPrimaryHorizontal(item.start), (editText.totalPaddingTop + item.top).toFloat())
+            item.shown.drawable.drawPicture(canvas)
+            canvas.restore()
+        }
+        canvas.restore()
     }
 
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -279,13 +390,20 @@ class AttachmentEditor(
         return video && audio
     }
 
-    // One shown attachment per key, kept while the note is open, so laying out the editor again
-    // never downloads or decrypts again. Decrypted pictures live only in memory.
+    // What part 0 says about an attachment, kept in place of its bytes
+    private class Opened(val shape: AttachmentFormat.Shape, val video: AttachmentFormat.VideoHeader?)
+
+    // One shown attachment per key, kept while the note is open. It reads part 0 once, which also
+    // puts it in the cache on disk, and holds its picture only while it is on or near the screen.
+    // Decrypted pictures live only in memory.
     private inner class Shown(val key: String, val shape: AttachmentFormat.Shape?) {
         val id = AttachmentFormat.attachmentId(key)
         val drawable = AttachmentDrawable()
-        var head: AttachmentRemote.LoadedHead? = null
+        var opened: Opened? = null
         var bitmap: Bitmap? = null
+        // on or near the screen, so its picture is decoded and kept, read by the reading threads too
+        @Volatile private var wanted = false
+        private var decoding = false
         var message: String? = AttachmentMessages.LOADING
         var note: String? = null
         var playable = false
@@ -312,10 +430,17 @@ class AttachmentEditor(
                 var problem: String? = null
                 var preparing = false
                 var picture: Bitmap? = null
+                var decoded = false
+                var target = 0
                 var canPlay = false
                 try {
                     loaded = Attachments.remote.loadHead(key, id)
-                    picture = decode(loaded, width)
+                    // in the same read while it is near the screen, else when it comes near (want)
+                    if (wanted && width > 0) {
+                        target = shownWidth(loaded.head, width)
+                        picture = decode(loaded, target)
+                        decoded = true
+                    }
                     (loaded.head as? AttachmentFormat.VideoHead)?.let { canPlay = canPlay(it.header) }
                 } catch (e: AttachmentRemote.Problem) {
                     if ((e.kind == AttachmentRemote.Kind.MISSING || e.kind == AttachmentRemote.Kind.UNFINISHED) && Attachments.store.preparingHeld(id)) {
@@ -349,12 +474,17 @@ class AttachmentEditor(
                         }
                         return@post
                     }
-                    head = loaded
-                    bitmap?.recycle()
-                    bitmap = picture
-                    decodedWidth = width
+                    // only what the box and the play button need: the file's bytes go with `loaded`
+                    opened = Opened(shapeOf(loaded.head), (loaded.head as? AttachmentFormat.VideoHead)?.header)
+                    if (decoded && wanted) {
+                        bitmap?.recycle()
+                        bitmap = picture
+                        decodedWidth = target
+                    } else {
+                        picture?.recycle()
+                    }
                     playable = canPlay
-                    message = if (picture == null) CANT_SHOW else null
+                    message = if (decoded && picture == null) CANT_SHOW else null
                     note = note(loaded.entry)
                     resize()
                     if (again) {
@@ -365,12 +495,79 @@ class AttachmentEditor(
             }
         }
 
-        private fun decode(loaded: AttachmentRemote.LoadedHead, width: Int): Bitmap? {
-            val target = if (width > 0) width else context.resources.displayMetrics.widthPixels
-            return when (val head = loaded.head) {
-                is AttachmentFormat.ImageHead -> ImagePrep.decodeForWidth(head.file, head.header, target)
-                is AttachmentFormat.VideoHead -> ImagePrep.decodeForWidth(head.poster, head.header.poster, target)
+        private fun shapeOf(head: AttachmentFormat.Head) = when (head) {
+            is AttachmentFormat.ImageHead -> AttachmentFormat.Shape(head.header.width, head.header.height)
+            is AttachmentFormat.VideoHead -> AttachmentFormat.Shape(head.header.width, head.header.height)
+        }
+
+        // how wide the picture is drawn in an editor `width` wide, which is the size it is decoded at
+        private fun shownWidth(head: AttachmentFormat.Head, width: Int) =
+            fitBox(width, maxPictureHeight(), shape ?: shapeOf(head), density).first
+
+        private fun decode(loaded: AttachmentRemote.LoadedHead, width: Int): Bitmap? = when (val head = loaded.head) {
+            is AttachmentFormat.ImageHead -> ImagePrep.decodeForWidth(head.file, head.header, width)
+            is AttachmentFormat.VideoHead -> ImagePrep.decodeForWidth(head.poster, head.header.poster, width)
+        }
+
+        // On or near the screen: decodes the picture unless it is held at this size already, reading
+        // and decrypting part 0 again. Called at every draw, so it has to be cheap when there is
+        // nothing to do.
+        fun want() {
+            wanted = true
+            val width = drawable.picture.width()
+            if (released || opened == null || message != null || decoding || loading || width <= 0 || (bitmap != null && width <= decodedWidth)) {
+                return
             }
+            decoding = true
+            Attachments.pictureExecutor.execute {
+                if (!wanted) {
+                    // scrolled past before its turn came, so the ones in view now are not kept waiting
+                    Attachments.main.post {
+                        decoding = false
+                        if (wanted) {
+                            // scrolled back meanwhile: the next draw asks again
+                            editText.invalidate()
+                        }
+                    }
+                    return@execute
+                }
+                var picture: Bitmap? = null
+                var problem: String? = null
+                try {
+                    picture = decode(Attachments.remote.loadHead(key, id), width)
+                } catch (e: AttachmentRemote.Problem) {
+                    // gone from the cache meanwhile, and no way to fetch it now
+                    problem = AttachmentMessages.line(e.kind)
+                } catch (e: Exception) {
+                    android.util.Log.e("AttachmentEditor", "Could not show an attachment", e)
+                }
+                Attachments.main.post {
+                    decoding = false
+                    if (released || !wanted) {
+                        picture?.recycle()
+                        return@post
+                    }
+                    if (picture == null) {
+                        // a picture that only failed to grow stays as it is
+                        if (bitmap == null) {
+                            show(problem ?: CANT_SHOW)
+                        }
+                        return@post
+                    }
+                    bitmap?.recycle()
+                    bitmap = picture
+                    decodedWidth = width
+                    editText.invalidate()
+                }
+            }
+        }
+
+        // No longer near the screen, or Android wants memory back: the picture goes, its space stays
+        fun letGo() {
+            wanted = false
+            bitmap?.recycle()
+            bitmap = null
+            decodedWidth = 0
         }
 
         fun show(text: String) {
@@ -383,7 +580,7 @@ class AttachmentEditor(
             Attachments.readExecutor.execute {
                 val next = note(Attachments.store.getEntry(id))
                 Attachments.main.post {
-                    if (!released && head != null && next != note) {
+                    if (!released && opened != null && next != note) {
                         note = next
                         resize()
                     }
@@ -391,25 +588,10 @@ class AttachmentEditor(
             }
         }
 
-        // sets the picture's size for the editor's width, decoding again when the width grew
+        // sets the box's size for the editor's width. A picture that has to grow for it is decoded
+        // again at the next draw (want).
         fun resize() {
             val width = availableWidth().takeIf { it > 0 } ?: return
-            val loaded = head
-            if (loaded != null && bitmap != null && width > decodedWidth && decodedWidth > 0) {
-                decodedWidth = width
-                Attachments.readExecutor.execute {
-                    val picture = decode(loaded, width)
-                    Attachments.main.post {
-                        if (released || picture == null) {
-                            picture?.recycle()
-                            return@post
-                        }
-                        bitmap?.recycle()
-                        bitmap = picture
-                        resize()
-                    }
-                }
-            }
             drawable.layout(width)
             refresh(this)
         }
@@ -417,8 +599,7 @@ class AttachmentEditor(
         fun release() {
             released = true
             Attachments.main.removeCallbacks(retry)
-            bitmap?.recycle()
-            bitmap = null
+            letGo()
         }
 
         // where the play button is, in the drawable's own coordinates, for taps
@@ -446,6 +627,8 @@ class AttachmentEditor(
             private var boxWidth = 0
             private var boxHeight = 0
             private var messageLayout: StaticLayout? = null
+            // "Loading" in the picture's box while its picture is not held, where it fits on one line
+            private var waitingLayout: StaticLayout? = null
             private var noteLayout: StaticLayout? = null
             private var pillLayout: StaticLayout? = null
 
@@ -453,23 +636,19 @@ class AttachmentEditor(
                 StaticLayout.Builder.obtain(text, 0, text.length, paint, maxOf(1, width)).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
 
             fun layout(width: Int) {
-                val loaded = head
-                val picture = bitmap
+                val loaded = opened
                 messageLayout = null
+                waitingLayout = null
                 noteLayout = null
                 pillLayout = null
                 pictureWidth = 0
                 pictureHeight = 0
                 // the line's shape, kept once part 0 is read, else part 0's (design.md, Showing)
-                val shown = shape ?: when (val opened = loaded?.head) {
-                    is AttachmentFormat.ImageHead -> AttachmentFormat.Shape(opened.header.width, opened.header.height)
-                    is AttachmentFormat.VideoHead -> AttachmentFormat.Shape(opened.header.width, opened.header.height)
-                    null -> null
-                }
-                // 60% of the window's height, the same whether or not the keyboard is open
-                val maxHeight = (context.resources.configuration.screenHeightDp * density * 0.6f).toInt()
+                val shown = shape ?: loaded?.shape
+                val maxHeight = maxPictureHeight()
                 var height: Int
-                if (message != null || loaded == null || picture == null) {
+                // the picture's own box as soon as part 0 is read, whether or not the picture is held
+                if (message != null || loaded == null) {
                     val padding = (16 * density).toInt()
                     // the box at the attachment's shape, or a fixed height for a line without one,
                     // and never too narrow or short for its message, up to the editor's width
@@ -484,8 +663,12 @@ class AttachmentEditor(
                     val (w, h) = fitBox(width, maxHeight, shown!!, density)
                     pictureWidth = w
                     pictureHeight = h
-                    (loaded.head as? AttachmentFormat.VideoHead)?.let { opened ->
-                        val label = if (playable) "▶ ${formatDuration(opened.header.durationMs)}" else "This video can't play on this device"
+                    val padding = (16 * density).toInt()
+                    if (pictureWidth > padding * 2) {
+                        waitingLayout = textLayout(AttachmentMessages.LOADING, messagePaint, pictureWidth - padding * 2).takeIf { it.lineCount == 1 && it.height <= pictureHeight }
+                    }
+                    loaded.video?.let { video ->
+                        val label = if (playable) "▶ ${formatDuration(video.durationMs)}" else "This video can't play on this device"
                         pillLayout = textLayout(label, pillText, minOf((pillText.measureText(label) + 1).toInt(), (pictureWidth * 0.8).toInt()))
                     }
                     height = pictureHeight + gap * 2
@@ -497,10 +680,52 @@ class AttachmentEditor(
                 setBounds(0, 0, width, height)
             }
 
+            // The picture and its play button, drawn by the view over the line (drawPictures), with
+            // the canvas at this drawable's own origin. While the picture is not held, such as for
+            // a moment after a quick swipe, its box says "Loading" as it did before part 0 was read.
+            fun drawPicture(canvas: Canvas) {
+                if (messageLayout != null) {
+                    return
+                }
+                val alpha = this@AttachmentEditor.alpha
+                paint.alpha = alpha
+                val y = gap.toFloat()
+                val held = bitmap
+                if (held == null) {
+                    border.alpha = alpha
+                    messagePaint.alpha = alpha
+                    canvas.drawRoundRect(RectF(density, y, pictureWidth - density, y + pictureHeight), 4 * density, 4 * density, border)
+                    waitingLayout?.let {
+                        canvas.save()
+                        canvas.translate(16 * density, y + (pictureHeight - it.height) / 2f)
+                        it.draw(canvas)
+                        canvas.restore()
+                    }
+                    return
+                }
+                canvas.drawBitmap(held, null, Rect(0, y.toInt(), pictureWidth, y.toInt() + pictureHeight), paint)
+                pillLayout?.let { pill ->
+                    val padX = 16 * density
+                    val padY = 8 * density
+                    val pillWidth = pill.width + padX * 2
+                    val pillHeight = pill.height + padY * 2
+                    val left = (pictureWidth - pillWidth) / 2
+                    val top = y + (pictureHeight - pillHeight) / 2
+                    playBounds.set(left, top, left + pillWidth, top + pillHeight)
+                    pillPaint.alpha = alpha * 166 / 255
+                    pillText.alpha = alpha
+                    canvas.drawRoundRect(playBounds, pillHeight / 2, pillHeight / 2, pillPaint)
+                    canvas.save()
+                    canvas.translate(left + padX, top + padY)
+                    pill.draw(canvas)
+                    canvas.restore()
+                }
+            }
+
+            // The text's part: the message box, and the note under the picture
             override fun draw(canvas: Canvas) {
                 // the editor's privacy strength, not this drawable's own alpha
                 val alpha = this@AttachmentEditor.alpha
-                paint.alpha = alpha
                 messagePaint.alpha = alpha
                 notePaint.alpha = alpha
                 var y = gap.toFloat()
@@ -515,23 +740,6 @@ class AttachmentEditor(
                     canvas.restore()
                     y += boxHeight
                 } else {
-                    bitmap?.let { canvas.drawBitmap(it, null, Rect(0, y.toInt(), pictureWidth, y.toInt() + pictureHeight), paint) }
-                    pillLayout?.let { pill ->
-                        val padX = 16 * density
-                        val padY = 8 * density
-                        val pillWidth = pill.width + padX * 2
-                        val pillHeight = pill.height + padY * 2
-                        val left = (pictureWidth - pillWidth) / 2
-                        val top = y + (pictureHeight - pillHeight) / 2
-                        playBounds.set(left, top, left + pillWidth, top + pillHeight)
-                        pillPaint.alpha = alpha * 166 / 255
-                        pillText.alpha = alpha
-                        canvas.drawRoundRect(playBounds, pillHeight / 2, pillHeight / 2, pillPaint)
-                        canvas.save()
-                        canvas.translate(left + padX, top + padY)
-                        pill.draw(canvas)
-                        canvas.restore()
-                    }
                     y += pictureHeight
                 }
                 noteLayout?.let {
@@ -587,7 +795,7 @@ class AttachmentEditor(
             val offset = editText.getOffsetForPosition(x, y)
             for (span in text.getSpans(maxOf(0, offset - 1), minOf(text.length, offset + 1), AttachmentSpan::class.java)) {
                 val item = span.shown
-                if (item.head?.head !is AttachmentFormat.VideoHead || !item.playable) {
+                if (item.opened?.video == null || !item.playable) {
                     continue
                 }
                 val line = layout.getLineForOffset(text.getSpanStart(span))

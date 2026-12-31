@@ -157,6 +157,20 @@ object AttachmentFormat {
     // reference line cut in half never shows part of its key.
     fun snippet(text: String?, length: Int): String = (withoutKeys(text) ?: "").take(length)
 
+    // The start of a note's text for its row in the note list: keys swapped out, then cut once it
+    // holds `length` characters other than line breaks, which a row with a title leaves out. A row
+    // that shows fewer characters than that shows what it would with the whole text.
+    fun listStart(text: String?, length: Int): String {
+        val shown = withoutKeys(text) ?: ""
+        var kept = 0
+        for (index in shown.indices) {
+            if (shown[index] != '\n' && shown[index] != '\r' && ++kept == length) {
+                return shown.substring(0, index + 1)
+            }
+        }
+        return shown
+    }
+
     // The start of a text that a read cut at `limit` characters, such as SQLite's substr, ready for
     // snippet: when it was cut, its last line goes, since it may be a reference line cut in half,
     // and in a text of one line, everything from its last "att:" goes.

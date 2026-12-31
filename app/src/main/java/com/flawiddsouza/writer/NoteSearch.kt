@@ -18,8 +18,7 @@ object NoteSearch {
     // `category` is the list's category, its local id, or -1 for Main, or null for every note.
     // `columns` are the columns of the cursor returned.
     @JvmStatic
-    @JvmOverloads
-    fun search(db: SQLiteDatabase, category: Long?, query: String, columns: String = "*"): Cursor {
+    fun search(db: SQLiteDatabase, category: Long?, query: String, columns: String): Cursor {
         val inCategory = when (category) {
             null -> "1"
             -1L -> "category_id IS NULL"

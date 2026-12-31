@@ -2232,7 +2232,8 @@ class DeviceAttachmentTest {
         }
     }
 
-    // Signing out of an encrypted account deletes the device's notes and attachments. When the app
+    // Signing out of an encrypted account deletes the device's notes and attachments, and with the
+    // notes the text of one that was open in the editor (NoteDrafts). When the app
     // stopped before that finished, the next start finishes it (SyncManager.resumeClear). Uses the
     // live databases, so it fails unless Writer is signed out here and holds no notes, sync state
     // or attachments (requireFreshDevice), and so never deletes anyone's own.
@@ -2245,20 +2246,25 @@ class DeviceAttachmentTest {
         requireFreshDevice(count("entries") == 0 && count("sync_state") == 0 && store.allEntries().isEmpty(), "Writer holds notes, sync state or attachments here")
         val prefs = context.getSharedPreferences("quick_note_sync", Context.MODE_PRIVATE)
         val id = "c".repeat(32)
+        val drafts = com.flawiddsouza.writer.NoteDrafts.of(context)
         try {
             com.flawiddsouza.writer.sync.NoteStore.get(helper).addNote("", "left by a sign out", null)
             store.saveDownloadedPart(id, 1, 0, ByteArray(40), store.generation)
+            drafts.save("left", com.flawiddsouza.writer.NoteDraft("left by a sign out, with typing", "left by a sign out"))
             // nothing pending: nothing goes
             onMain { com.flawiddsouza.writer.sync.SyncManager.resumeClear() }
             Thread.sleep(1000)
             assertEquals(1, count("entries"))
             assertNotNull(store.getEntry(id))
+            assertNotNull(drafts.load("left"))
             // the sign out wrote its mark, then the app stopped
             prefs.edit().putBoolean("clear_pending", true).commit()
             onMain { com.flawiddsouza.writer.sync.SyncManager.resumeClear() }
             waitFor("the clear", 30) { count("entries") == 0 && store.getEntry(id) == null && !prefs.getBoolean("clear_pending", false) }
             assertFalse(File(context.filesDir, "attachments/$id").exists())
+            assertNull("the open note's text", drafts.load("left"))
         } finally {
+            drafts.delete("left")
             prefs.edit().remove("clear_pending").commit()
             helper.writableDatabase.delete("entries", null, null)
             helper.writableDatabase.delete("sync_state", null, null)

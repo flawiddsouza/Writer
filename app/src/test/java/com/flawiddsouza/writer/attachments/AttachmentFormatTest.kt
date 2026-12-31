@@ -204,6 +204,31 @@ class AttachmentFormatTest {
         assertEquals(1000 to 625, fitBox(1000, 1440, AttachmentFormat.Shape(400, 250), 3f))
     }
 
+    // Which pictures stay decoded: those whose box reaches into the view or into one view height
+    // above or below it. The rest keep their space and let go of their picture.
+    @Test
+    fun holdsThePicturesOnOrNearTheScreen() {
+        // a view 2000 high scrolled to 10000 holds from 8000 to 14000
+        val held = heldRange(10000, 2000, 1)
+        assertEquals(8000..14000, held)
+        // in view, and within a view height above and below
+        assertTrue(reaches(10500, 11500, held))
+        assertTrue(reaches(8200, 9000, held))
+        assertTrue(reaches(13000, 13900, held))
+        // only its edge reaches in
+        assertTrue(reaches(7000, 8001, held))
+        assertTrue(reaches(13999, 15000, held))
+        // ends where the range starts, or starts where it ends: out
+        assertFalse(reaches(7000, 8000, held))
+        assertFalse(reaches(14000, 15000, held))
+        assertFalse(reaches(0, 500, held))
+        // at the top of the note the range runs above it, which holds nothing more
+        assertEquals(-2000..4000, heldRange(0, 2000, 1))
+        // no view heights around it: the view alone, as when Writer leaves the screen
+        assertEquals(10000..12000, heldRange(10000, 2000, 0))
+        assertFalse(reaches(9000, 10000, heldRange(10000, 2000, 0)))
+    }
+
     // A note's start, read cut at a limit for a label: the last line, which may be a reference
     // line cut in half, goes before the keys are swapped out.
     @Test
@@ -434,6 +459,45 @@ class AttachmentFormatTest {
         assertFalse(snippet.contains("att:"))
         assertFalse(snippet.contains(imageKey.substring(0, 6)))
         assertEquals("", AttachmentFormat.snippet(null, 300))
+    }
+
+    // A note list row shows the start of its note's text. It reads the same from the cut start as
+    // from the whole text: the swap comes before the cut, and line breaks, which a row with a title
+    // leaves out, don't count towards the cut.
+    @Test
+    fun aListRowsStartShowsWhatTheWholeTextWould() {
+        fun joined(text: String) = text.replace("\n", "").replace("\r", "")
+        val long = "word ".repeat(5000)
+        val texts = listOf(
+            // a brief first line, then a long paragraph
+            "Shopping\n$long",
+            // many short lines, then more
+            "- a\r\n".repeat(400) + long,
+            // blank lines first
+            "\n".repeat(700) + long,
+            // images first, each far longer than what stands for it
+            "$line\n".repeat(40) + long,
+            // a key inside a sentence, and one the cut would fall in
+            "see att:$imageKey here\n" + "a".repeat(95) + " att:$imageKey " + long,
+            "short\nnote",
+            "",
+        )
+        for (text in texts) {
+            for (length in listOf(1, 10, 100, 130, 1000)) {
+                val start = AttachmentFormat.listStart(text, length)
+                val whole = AttachmentFormat.withoutKeys(text)!!
+                assertTrue("$length: a start of the whole text", whole.startsWith(start))
+                // a row with a title shows the text without its line breaks
+                assertEquals("$length", joined(whole).take(length), joined(start))
+                assertFalse("$length: $start", start.contains(imageKey.substring(0, 6)))
+            }
+        }
+        // the cut comes right after the last character counted
+        assertEquals("a\nb", AttachmentFormat.listStart("a\nb\n", 2))
+        // a text that holds fewer stays whole, line breaks at its end included
+        assertEquals("a\nb\n", AttachmentFormat.listStart("a\nb\n", 1000))
+        assertEquals("a", AttachmentFormat.listStart("a\nb\n", 1))
+        assertEquals("", AttachmentFormat.listStart(null, 1000))
     }
 
     // the inserted lines end with a line break unless one already follows, as in Quick Note

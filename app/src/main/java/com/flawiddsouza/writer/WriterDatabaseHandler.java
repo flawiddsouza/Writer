@@ -3,7 +3,9 @@ package com.flawiddsouza.writer;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteDoneException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
@@ -147,14 +149,17 @@ public class WriterDatabaseHandler extends SQLiteOpenHelper {
     //-----------------------Entries--------------------------
 
     // Insert a entry into the database
-    public void addEntry(Entry entry) {
+    // Returns whether the note is saved, or empty and so not kept
+    public boolean addEntry(Entry entry) {
         if(!entry.title.isEmpty() || !entry.body.isEmpty()) {
             try {
                 NoteStore.get(this).addNote(entry.title, entry.body, categorySyncId(entry.categoryId));
             } catch (Exception e) {
-                Log.d(TAG, "Error while trying to add entry to database", e);
+                Log.e(TAG, "Error while trying to add entry to database", e);
+                return false;
             }
         }
+        return true;
     }
 
     // get entry for given id from database
@@ -176,14 +181,26 @@ public class WriterDatabaseHandler extends SQLiteOpenHelper {
         return thisEntry;
     }
 
+    // A note's text alone, for its row in the note list, which reads it only for the rows it shows.
+    // Empty when the note is gone, such as deleted by sync since the list was read.
+    public String getEntryBody(long id) {
+        try {
+            return DatabaseUtils.stringForQuery(getReadableDatabase(), "SELECT body FROM entries WHERE _id=?", new String[]{Long.toString(id)});
+        } catch (SQLiteDoneException e) {
+            return "";
+        }
+    }
+
     // Saves what the editor holds. `opened` is the note as the editor loaded it, so a change that
-    // came in from another device meanwhile is merged rather than overwritten.
-    public void saveEditedEntry(long id, Entry opened, String title, String body) {
+    // came in from another device meanwhile is merged rather than overwritten. Returns whether it is saved.
+    public boolean saveEditedEntry(long id, Entry opened, String title, String body) {
         try {
             NoteStore.get(this).saveEditedNote(id, opened.title, opened.body, opened.categorySyncId, title, body);
         } catch (Exception e) {
-            Log.d(TAG, "Error while trying to save entry", e);
+            Log.e(TAG, "Error while trying to save entry", e);
+            return false;
         }
+        return true;
     }
 
     // Delete entry from the database

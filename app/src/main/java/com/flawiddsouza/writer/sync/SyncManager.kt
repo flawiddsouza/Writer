@@ -9,6 +9,7 @@ import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.flawiddsouza.writer.NoteDrafts
 import com.flawiddsouza.writer.WriterDatabaseHandler
 import com.flawiddsouza.writer.attachments.AttachmentRemote
 import com.flawiddsouza.writer.attachments.Attachments
@@ -460,6 +461,8 @@ object SyncManager : SyncEngine.Callbacks {
                 left.add("attachments")
             }
             try {
+                // the text of notes that were open in the editor
+                NoteDrafts.of(Attachments.app).deleteAll()
                 engine.runExclusive { store.clearAll() }
             } catch (e: Exception) {
                 android.util.Log.e("SyncManager", "Could not delete the notes", e)

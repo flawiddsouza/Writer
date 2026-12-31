@@ -1,5 +1,6 @@
 package com.flawiddsouza.writer;
 
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import androidx.activity.OnBackPressedCallback;
@@ -28,6 +29,15 @@ public class EditorActivity extends AppCompatActivity {
     WriterDatabaseHandler handler;
     Entry thisEntry;
     private EditorAttachments attachments;
+    // the note's text while this screen is stopped (NoteDrafts), found again by a key in the saved state
+    private NoteDrafts drafts;
+    private String draftKey;
+    private static final String STATE_DRAFT = "draft";
+    // the draft itself, compressed, only when its file could not be written
+    private static final String STATE_DRAFT_PACKED = "draftPacked";
+    // Half of what Android's message for a stopped screen's state holds, with the fields' own parts
+    // beside it. Room for a note of about 290,000 characters, both as it is now and as it was opened.
+    private static final int DRAFT_PACKED_BYTES = 250_000;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -54,17 +64,35 @@ public class EditorActivity extends AppCompatActivity {
         edit = bundle.getBoolean("edit");
         activeCategory = bundle.getLong("activeCategory");
 
+        // A screen made again, such as after Android ended Writer in the background, gets the
+        // note's text from its draft, before Android restores the fields: the note's field then
+        // finds its cursor and its place in that text, and the title brings back its own text.
+        drafts = NoteDrafts.of(this);
+        draftKey = savedInstanceState == null ? null : savedInstanceState.getString(STATE_DRAFT);
+        NoteDraft draft = null;
+        if(draftKey != null) {
+            // the state holds the text only when the file could not be written, and is then the newer one
+            byte[] packed = savedInstanceState.getByteArray(STATE_DRAFT_PACKED);
+            draft = packed == null ? drafts.load(draftKey) : NoteDrafts.unpack(packed);
+        }
+        if(draftKey == null) {
+            draftKey = NoteDrafts.newKey();
+        }
+        if(draft != null) {
+            editText.setText(draft.body);
+        }
+
         if(edit) {
             id = bundle.getLong("id");
-            if(savedInstanceState != null) {
+            if(draft != null) {
                 // the note as first opened, not as it is now, so a change synced in meanwhile is
-                // merged with what was typed rather than lost (see saveEditedEntry); the fields
-                // bring back their own text
+                // merged with what was typed rather than lost (see saveEditedEntry)
                 thisEntry = new Entry();
                 thisEntry.title = savedInstanceState.getString("openedTitle");
-                thisEntry.body = savedInstanceState.getString("openedBody");
+                thisEntry.body = draft.openedBody;
                 thisEntry.categorySyncId = savedInstanceState.getString("openedCategorySyncId");
             } else {
+                // also a screen made again whose draft is gone: the note as it is saved
                 thisEntry = handler.getEntry(id);
                 if(thisEntry.title == null) {
                     Toast.makeText(this, "This note was deleted on another device.", Toast.LENGTH_LONG).show();
@@ -167,17 +195,32 @@ public class EditorActivity extends AppCompatActivity {
                 String entryTitle = title.getText().toString();
                 String entryBody = editText.getText().toString();
 
+                boolean saved;
                 if(!edit) {
                     Entry newEntry = new Entry();
                     newEntry.title = entryTitle;
                     newEntry.body = entryBody;
                     newEntry.categoryId = activeCategory;
-                    handler.addEntry(newEntry);
+                    saved = handler.addEntry(newEntry);
                 } else {
                     // emptying a note deletes it
-                    handler.saveEditedEntry(id, thisEntry, entryTitle, entryBody);
+                    saved = handler.saveEditedEntry(id, thisEntry, entryTitle, entryBody);
                 }
+                if(!saved) {
+                    // closing now would lose what was typed
+                    new AlertDialog.Builder(EditorActivity.this)
+                            .setTitle("Could not save this note")
+                            .setMessage("Your phone may be out of storage. Your text is still here. Free up some space, then go back again to save it.")
+                            .setPositiveButton("Keep editing", null)
+                            .setNegativeButton("Discard changes", (dialog, which) -> close())
+                            .show();
+                    return;
+                }
+                close();
+            }
 
+            private void close() {
+                drafts.delete(draftKey);
                 finish();
             }
         });
@@ -194,10 +237,24 @@ public class EditorActivity extends AppCompatActivity {
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
+        // When the phone turns or the theme switches, the state stays inside Writer, so it may be of
+        // any size. Otherwise Android carries it, up to a limit that ends the app (NoteDrafts).
+        boolean carried = !isChangingConfigurations();
+        editText.setKeepsLongHistory(!carried);
         super.onSaveInstanceState(outState);
-        if(edit && thisEntry != null) {
+        boolean opened = edit && thisEntry != null;
+        outState.putString(STATE_DRAFT, draftKey);
+        NoteDraft draft = new NoteDraft(editText.getText().toString(), opened ? thisEntry.body : null);
+        if(!drafts.save(draftKey, draft)) {
+            // The disk is full. For a note too long even when compressed, a file from an earlier stop
+            // stays: older typing brings back more than the saved note does.
+            byte[] packed = NoteDrafts.pack(draft);
+            if(!carried || packed.length <= DRAFT_PACKED_BYTES) {
+                outState.putByteArray(STATE_DRAFT_PACKED, packed);
+            }
+        }
+        if(opened) {
             outState.putString("openedTitle", thisEntry.title);
-            outState.putString("openedBody", thisEntry.body);
             outState.putString("openedCategorySyncId", thisEntry.categorySyncId);
         }
     }

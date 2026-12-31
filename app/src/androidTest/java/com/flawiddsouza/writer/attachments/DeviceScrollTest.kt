@@ -1,6 +1,7 @@
 package com.flawiddsouza.writer.attachments
 
 import android.app.UiAutomation
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -211,9 +212,11 @@ class DeviceScrollTest {
         }
     }
 
-    // how many pictures are drawn, rather than their box with a message
+    // How many pictures have their own box, rather than a box with a message. That is what the page's
+    // height hangs on: a picture far from the screen keeps its box and holds no bitmap.
     private fun drawn(field: NoteEditText) = shown(field).count {
-        it.javaClass.getDeclaredField("bitmap").apply { isAccessible = true }.get(it) != null
+        fun value(name: String) = it.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(it)
+        value("opened") != null && value("message") == null
     }
 
     // The page is where the finger left it, and the cursor where it was: slow and quick swipes, up
@@ -719,5 +722,87 @@ class DeviceScrollTest {
         settle()
         assertTrue("the text moved down", at().scrollY > scrollY)
         assertEquals(before, topLine())
+    }
+
+    // Each picture as: holds its bitmap, to: its box reaches into the view. On the main thread.
+    private fun picturesNow(field: NoteEditText): List<Pair<Boolean, Boolean>> {
+        val text = field.text!!
+        val layout = field.layout
+        val top = field.scrollY - field.totalPaddingTop
+        return text.getSpans(0, text.length, ImageSpan::class.java).map { span ->
+            val shown = span.javaClass.getDeclaredField("shown").apply { isAccessible = true }.get(span)!!
+            val bottom = layout.getLineBottom(layout.getLineForOffset(text.getSpanStart(span)))
+            val boxTop = bottom - span.drawable.bounds.height()
+            (shown.javaClass.getDeclaredField("bitmap").apply { isAccessible = true }.get(shown) != null) to (bottom > top && boxTop < top + field.height)
+        }
+    }
+
+    // A note of forty pictures holds only the ones on or near the screen. Every line keeps its
+    // picture's space, so the note is as high, and the page where it was, while pictures are let go
+    // and decoded again: after a jump to the top, after quick swipes, and when Android asks for
+    // memory back.
+    @Test
+    fun aLongNoteHoldsOnlyThePicturesNearTheScreen() = inEditor((1..40).joinToString("\n") { "line $it\nPHOTO" } + "\nthe end|") {
+        fun pictures() = field.let { onMain { picturesNow(it) } }
+        fun held() = pictures().count { it.first }
+        // every picture in view is held, and there is one
+        fun inViewHeld() = pictures().let { all -> all.any { it.second } && all.all { !it.second || it.first } }
+        fun height() = field.let { onMain { it.layout.height } }
+        val height = height()
+        // three view heights of them at most, each a third of a view high or more
+        fun assertFewHeld(where: String) = held().let { assertTrue("held $where: $it of 40", it in 1..12) }
+
+        waitFor("the pictures in view, at the end") { inViewHeld() }
+        assertFewHeld("at the end")
+
+        // far from everything held so far
+        field.let { onMain { it.scrollTo(0, 0) } }
+        waitFor("the pictures in view, at the top") { inViewHeld() }
+        settle()
+        assertEquals("the page stayed at the top", 0, at().scrollY)
+        assertFewHeld("at the top")
+        assertEquals("the note's height at the top", height, height())
+
+        // quick swipes down the note and back up
+        repeat(4) { swipe(0.85f, 0.15f, 40) }
+        repeat(2) { swipe(0.15f, 0.85f, 40) }
+        settle()
+        waitFor("the pictures in view, after quick swipes") { inViewHeld() }
+        assertFewHeld("after quick swipes")
+        assertEquals("the note's height after quick swipes", height, height())
+
+        val place = at().scrollY
+        // What Android tells the editor's screen when it wants memory back, and what is held right
+        // after it: read in the same turn of the main thread, since the next draw asks for the
+        // pictures near the screen again.
+        fun afterTrim(level: Int): List<Pair<Boolean, Boolean>> {
+            val field = field
+            lateinit var now: List<Pair<Boolean, Boolean>>
+            scenario.onActivity {
+                it.onTrimMemory(level)
+                now = picturesNow(field)
+            }
+            return now
+        }
+        // Writer left the screen: only the pictures in view stay
+        val hidden = afterTrim(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        assertTrue("some were held off screen", hidden.any { it.first })
+        assertTrue("only the pictures in view are held: $hidden", hidden.all { !it.first || it.second })
+        // its process may be ended to make room: all of them go
+        val background = afterTrim(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        assertEquals("held once Android may end the process", 0, background.count { it.first })
+        // they are back at the next draw, with the page where it was
+        // while other pictures' reads are under way, such as slow downloads
+        val downloads = java.util.concurrent.CountDownLatch(1)
+        repeat(3) { Attachments.readExecutor.execute { downloads.await() } }
+        try {
+            field.let { onMain { it.invalidate() } }
+            waitFor("the pictures in view, after memory was asked back") { inViewHeld() }
+        } finally {
+            downloads.countDown()
+        }
+        settle()
+        assertEquals("the page after memory was asked back", place, at().scrollY)
+        assertEquals("the note's height after memory was asked back", height, height())
     }
 }

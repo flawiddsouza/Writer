@@ -1,5 +1,6 @@
 package com.flawiddsouza.writer;
 
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -10,11 +11,14 @@ import android.database.MatrixCursor;
 import android.database.MergeCursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import androidx.drawerlayout.widget.DrawerLayout;
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 import android.text.Editable;
+import android.text.InputFilter;
 import android.text.TextWatcher;
 import android.view.ContextMenu;
 import android.view.Menu;
@@ -47,9 +51,28 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
 
     private long activeCategory = -1;
 
+    private static final String STATE_ACTIVE_CATEGORY = "activeCategory";
+    // the search box's text, there only while the search is open
+    private static final String STATE_SEARCH = "search";
+    // on the intent of a list that Writer started itself (handsOnToOwnList)
+    private static final String EXTRA_OWN_LIST = "ownList";
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState == null && isTaskRoot()) {
+            // A list that starts new at the bottom of its task has no note open over it, so a
+            // draft still there belongs to an editor Android dropped, such as when Writer was
+            // swiped away. A list started over an open note, as an installer's Open button does,
+            // is not at the bottom, and that note's draft stays. So it does when Writer has a
+            // second window, whose list says nothing about the note open in the first.
+            if (getSystemService(ActivityManager.class).getAppTasks().size() == 1) {
+                NoteDrafts.of(this).deleteAll();
+            }
+        }
+        if (handsOnToOwnList(savedInstanceState)) {
+            return;
+        }
         setContentView(R.layout.activity_main);
 
         handler = WriterDatabaseHandler.getInstance(this); // init handler
@@ -57,9 +80,38 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
         Toolbar toolbar = findViewById(R.id.toolbar);
         setSupportActionBar(toolbar);
 
+        // Android may end this screen while a note is open over it, and makes it again on Back:
+        // the category and the search come back from what onSaveInstanceState kept, before the
+        // first query, so the list is the same one and the ListView finds its place in it again.
+        String search = null;
+        if (savedInstanceState != null) {
+            activeCategory = savedInstanceState.getLong(STATE_ACTIVE_CATEGORY, -1);
+            if (activeCategory != -1 && handler.categorySyncId(activeCategory) == null) {
+                // deleted meanwhile, such as by sync
+                activeCategory = -1;
+            }
+            search = savedInstanceState.getString(STATE_SEARCH);
+        }
+
         ListView mainListView = findViewById(R.id.mainListView);
-        entryCursorAdapter = new EntryCursorAdapter(this, createEntriesCursor());
+        entryCursorAdapter = new EntryCursorAdapter(this, search == null ? createEntriesCursor() : createEntriesCursorFiltered(search));
         mainListView.setAdapter(entryCursorAdapter);
+        if (search != null) {
+            showSearch(search);
+        }
+
+        // Back leaves Writer with the list as it is, its category and search kept. Android does so
+        // by itself only for a screen the launcher started, and closes this one (handsOnToOwnList).
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (isTaskRoot()) {
+                    moveTaskToBack(true);
+                } else {
+                    finish();
+                }
+            }
+        });
 
         mainListView.setTextFilterEnabled(true);
 
@@ -101,6 +153,25 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
         });
     }
 
+    // Android shows a start-up window whenever it makes again a screen that the launcher or the
+    // system started, such as this list on Back once it has ended Writer's process with a note
+    // open. A theme can switch that window off only for a screen an app started
+    // (android:windowDisablePreview). So a list started from outside starts one of Writer's own
+    // and ends before it shows anything: the list that stays is always one Writer started, and
+    // Back from a note keeps the note on screen until the list is drawn. Returns whether it did.
+    private boolean handsOnToOwnList(Bundle savedInstanceState) {
+        Uri referrer = getReferrer();
+        boolean own = getIntent().getBooleanExtra(EXTRA_OWN_LIST, false) || (referrer != null && getPackageName().equals(referrer.getHost()));
+        if (own || savedInstanceState != null) {
+            return false;
+        }
+        // the same action and category, so the launcher's icon keeps finding this task
+        startActivity(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).putExtra(EXTRA_OWN_LIST, true));
+        finish();
+        overridePendingTransition(0, 0);
+        return true;
+    }
+
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         // Inflate the menu; this adds items to the action bar if it is present.
@@ -131,39 +202,7 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
         }
 
         if(id == R.id.action_search) {
-            searchClicked = true;
-            invalidateOptionsMenu();
-
-            getSupportActionBar().setDisplayShowTitleEnabled(false);
-
-            EditText editText = new EditText(MainActivity.this);
-            searchEditText = editText;
-
-            editText.addTextChangedListener(new TextWatcher() {
-                @Override
-                public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {
-
-                }
-
-                @Override
-                public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {
-//                    Toast.makeText(MainActivity.this, editText.getText().toString(), Toast.LENGTH_LONG).show();
-                    entryCursorAdapter.getFilter().filter(editText.getText().toString());
-                }
-
-                @Override
-                public void afterTextChanged(Editable editable) {
-
-                }
-            });
-
-            editText.setTextColor(Color.WHITE);
-            editText.setBackgroundColor(Color.TRANSPARENT);
-
-            getSupportActionBar().setCustomView(editText);
-            getSupportActionBar().setDisplayShowCustomEnabled(true);
-
-            editText.getLayoutParams().width = LinearLayout.LayoutParams.MATCH_PARENT;
+            EditText editText = showSearch("");
 
             editText.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -190,6 +229,63 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
         }
 
         return super.onOptionsItemSelected(item);
+    }
+
+    // Puts the search box in the action bar, holding `text`. The list is not filtered here: typing
+    // does that, and a caller that passes text has filtered the list by it already.
+    private EditText showSearch(String text) {
+        searchClicked = true;
+        invalidateOptionsMenu();
+
+        getSupportActionBar().setDisplayShowTitleEnabled(false);
+
+        EditText editText = new EditText(MainActivity.this);
+        searchEditText = editText;
+        // The limit Android itself sets for a field of one line, which this box is not. A longer text,
+        // such as a note pasted here, is one SQLite refuses to search for from 50,000 bytes on, and
+        // too large for the saved state (onSaveInstanceState).
+        editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5000)});
+        editText.setText(text);
+        editText.setSelection(text.length());
+
+        editText.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+
+            }
+
+            @Override
+            public void onTextChanged(CharSequence charSequence, int i, int i1, int i2) {
+//                    Toast.makeText(MainActivity.this, editText.getText().toString(), Toast.LENGTH_LONG).show();
+                entryCursorAdapter.getFilter().filter(editText.getText().toString());
+            }
+
+            @Override
+            public void afterTextChanged(Editable editable) {
+
+            }
+        });
+
+        editText.setTextColor(Color.WHITE);
+        editText.setBackgroundColor(Color.TRANSPARENT);
+
+        getSupportActionBar().setCustomView(editText);
+        getSupportActionBar().setDisplayShowCustomEnabled(true);
+
+        editText.getLayoutParams().width = LinearLayout.LayoutParams.MATCH_PARENT;
+
+        return editText;
+    }
+
+    // The search box is made in code, so Android keeps nothing of it by itself. The list's place
+    // and the open drawer are kept by their own views.
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putLong(STATE_ACTIVE_CATEGORY, activeCategory);
+        if (searchClicked && searchEditText != null) {
+            outState.putString(STATE_SEARCH, searchEditText.getText().toString());
+        }
     }
 
     @Override
@@ -380,15 +476,15 @@ public class MainActivity extends AppCompatActivity implements SyncManager.Liste
     public Cursor createEntriesCursor() {
         SQLiteDatabase db = handler.getReadableDatabase();
         if (activeCategory == -1) {
-            return db.rawQuery("SELECT * FROM entries WHERE category_id IS NULL ORDER BY updated_at DESC", null);
+            return db.rawQuery("SELECT " + EntryCursorAdapter.COLUMNS + " FROM entries WHERE category_id IS NULL ORDER BY updated_at DESC", null);
         } else {
-            return db.rawQuery("SELECT * FROM entries WHERE category_id = (SELECT sync_id FROM categories WHERE _id = ?) ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory) });
+            return db.rawQuery("SELECT " + EntryCursorAdapter.COLUMNS + " FROM entries WHERE category_id = (SELECT sync_id FROM categories WHERE _id = ?) ORDER BY updated_at DESC", new String[]{ Long.toString(activeCategory) });
         }
     }
 
     // never matches the key inside a reference line (NoteSearch)
     public Cursor createEntriesCursorFiltered(CharSequence searchString) {
-        return NoteSearch.search(handler.getReadableDatabase(), activeCategory, searchString.toString());
+        return NoteSearch.search(handler.getReadableDatabase(), activeCategory, searchString.toString(), EntryCursorAdapter.COLUMNS);
     }
 
     public Cursor createCategoriesCursor() {

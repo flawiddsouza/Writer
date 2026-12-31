@@ -13,6 +13,14 @@
         <item name="windowNoTitle">true</item>
     </style>
 
+    <!-- The note list. No start-up window when Android makes it again on Back, once it ended Writer's
+         process with a note open: the note stays in front until the list is drawn. Android ignores
+         this for a screen the launcher started, so the icon still opens with the usual start-up
+         window (MainActivity, handsOnToOwnList). -->
+    <style name="AppTheme.NoActionBar.NoteList">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+
     <!-- the share target, which shows only dialogs, over the app the file came from -->
     <style name="AppTheme.DialogsOnly" parent="AppTheme.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>

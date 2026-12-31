@@ -54,6 +54,9 @@ object Attachments {
     val prepareExecutor = Executors.newFixedThreadPool(2) { Thread(it, "attachment-prepare") }
     // reading parts to show them, apart from the queue so a long upload never holds up a note
     val readExecutor = Executors.newFixedThreadPool(3) { Thread(it, "attachment-read") }
+    // Decoding the pictures that came near the screen, apart from the reads: those of a note's other
+    // pictures may each wait for a download, and the ones in view never wait for them.
+    val pictureExecutor = Executors.newFixedThreadPool(2) { Thread(it, "attachment-picture") }
 
     private val preparingListeners = CopyOnWriteArraySet<Runnable>()
 

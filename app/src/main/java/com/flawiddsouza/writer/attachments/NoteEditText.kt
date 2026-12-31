@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Parcel
 import android.os.Parcelable
 import android.text.Editable
 import android.text.Layout
 import android.text.Selection
 import android.text.TextWatcher
 import android.util.AttributeSet
+import android.view.AbsSavedState
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -25,13 +27,16 @@ import kotlin.math.roundToInt
 // selects it, and typing beside one goes on a line of its own. Scrolling it moves only the page.
 class NoteEditText(context: Context, attrs: AttributeSet? = null) : AppCompatEditText(context, attrs) {
     private companion object {
+        // a fifth of what Android's message for a stopped screen's state holds (onSaveInstanceState)
+        const val UNDO_HISTORY_BYTES = 100_000
+
         val MOVES_CURSOR = setOf(
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
         )
     }
 
-    // draws over the text, in the text's own coordinates, for the outline of a selected image
+    // draws over the text, in the view's own drawing: the pictures, and the outline of a selected one
     var drawOver: ((Canvas) -> Unit)? = null
 
     // Undo and redo bring back text that was whole already, and have to bring it back exactly
@@ -294,7 +299,13 @@ class NoteEditText(context: Context, attrs: AttributeSet? = null) : AppCompatEdi
     override fun onFocusChanged(focused: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         val start = selectionStart
         val end = selectionEnd
+        val restored = if (layout == null) place else null
         super.onFocusChanged(focused, direction, previouslyFocusedRect)
+        if (restored != null && selectionStart == start && selectionEnd == end) {
+            // Android gives a screen made again its focus before it is laid out, and moves the cursor
+            // to the end of the text and back for it, which is not the user leaving the place
+            place = restored
+        }
         if (focused && swiped && start >= 0 && end >= 0) {
             setSelection(start, end)
             edge = null
@@ -450,9 +461,28 @@ class NoteEditText(context: Context, attrs: AttributeSet? = null) : AppCompatEdi
         isPressed = false
     }
 
+    // The note's text is not part of this field's saved state. Android carries a stopped screen's
+    // state in one message of about half a megabyte at most, for everything on the screen, and ends
+    // the app when it is larger. Whoever shows the note keeps the text and puts it back before
+    // Android restores the field (EditorActivity, NoteDrafts).
+    override fun getFreezesText() = false
+
+    // Whether the undo history is saved however long it is, for a state that stays inside Writer
+    var keepsLongHistory = false
+
     // the place outlives turning the phone and switching the dark theme, as the cursor does
     override fun onSaveInstanceState(): Parcelable = Bundle().apply {
-        putParcelable("text", super.onSaveInstanceState())
+        // Without the text, Android's part is the cursor and the undo history, which holds every
+        // piece of text typed, pasted or deleted since the note was opened. A history that would
+        // take a large share of the message above stays behind, and only the cursor is kept.
+        putInt("textHash", hashOfText())
+        val text = super.onSaveInstanceState()
+        if (keepsLongHistory || parcelSize(text) <= UNDO_HISTORY_BYTES) {
+            putParcelable("text", text)
+        } else {
+            putInt("selectionStart", selectionStart)
+            putInt("selectionEnd", selectionEnd)
+        }
         place?.let {
             putInt("placeOffset", it.offset)
             putFloat("placeAbove", it.above)
@@ -463,9 +493,37 @@ class NoteEditText(context: Context, attrs: AttributeSet? = null) : AppCompatEdi
         if (state !is Bundle) {
             return super.onRestoreInstanceState(state)
         }
-        super.onRestoreInstanceState(state.getParcelable("text", Parcelable::class.java))
+        if (state.getInt("textHash") != hashOfText()) {
+            // Not the text this state was saved with, such as when its draft was deleted or could
+            // not be written. The cursor, the place and above all the undo history belong to that
+            // other text, where an undo would change this one at the wrong spot.
+            return super.onRestoreInstanceState(AbsSavedState.EMPTY_STATE)
+        }
+        val text = state.getParcelable("text", Parcelable::class.java)
+        if (text != null) {
+            super.onRestoreInstanceState(text)
+        } else {
+            super.onRestoreInstanceState(AbsSavedState.EMPTY_STATE)
+            val start = state.getInt("selectionStart", -1)
+            val end = state.getInt("selectionEnd", -1)
+            if (start in 0..length() && end in 0..length()) {
+                setSelection(start, end)
+            }
+        }
         if (state.containsKey("placeOffset")) {
             place = Place(state.getInt("placeOffset"), state.getFloat("placeAbove"))
+        }
+    }
+
+    private fun hashOfText() = text.toString().hashCode()
+
+    private fun parcelSize(state: Parcelable?): Int {
+        val parcel = Parcel.obtain()
+        try {
+            parcel.writeParcelable(state, 0)
+            return parcel.dataSize()
+        } finally {
+            parcel.recycle()
         }
     }
 
