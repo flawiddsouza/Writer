@@ -7,13 +7,13 @@ package com.flawiddsouza.writer.attachments
 object WholeLines {
     private fun isBreak(char: Char) = char == '\n' || char == '\r'
 
-    private fun lineStart(text: CharSequence, at: Int): Int {
+    fun lineStart(text: CharSequence, at: Int): Int {
         var start = at
         while (start > 0 && !isBreak(text[start - 1])) start--
         return start
     }
 
-    private fun lineEnd(text: CharSequence, at: Int): Int {
+    fun lineEnd(text: CharSequence, at: Int): Int {
         var end = at
         while (end < text.length && !isBreak(text[end])) end++
         return end

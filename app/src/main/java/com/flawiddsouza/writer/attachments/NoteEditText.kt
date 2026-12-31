@@ -44,6 +44,11 @@ class NoteEditText(context: Context, attrs: AttributeSet? = null) : AppCompatEdi
     private var fixing = false
 
     init {
+        // AppCompat gives its text fields a buffer of its own, for emoji this phone's font lacks. Once
+        // its emoji font is loaded, that buffer reports the whole text as changed for each letter
+        // typed, and Android lays all of it out and draws it again. Android's own buffer reports only
+        // what changed, and AppCompat handles the emoji in it the same.
+        setEditableFactory(Editable.Factory.getInstance())
         addTextChangedListener(object : TextWatcher {
             private var breaks: WholeLines.Breaks? = null
             // the lines the change touches, with the character on each side, never the whole note

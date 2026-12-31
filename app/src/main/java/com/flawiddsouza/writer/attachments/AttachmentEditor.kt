@@ -26,6 +26,7 @@ import android.text.Layout
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.ImageSpan
 import android.util.TypedValue
@@ -116,9 +117,26 @@ class AttachmentEditor(
 
     private val rescanSoon = Runnable { rescan() }
 
+    // The stretch of the text that changed since the last rescan, empty when from is -1. Only its
+    // lines can have become references or stopped being ones, so a letter typed in a long note
+    // never has the rest of the note read.
+    private var changedFrom = -1
+    private var changedTo = -1
+    // a span went with deleted text, so its picture may have no line left
+    private var spansGone = false
+
     private val watcher = object : TextWatcher {
-        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+            if (count > 0 && s is Spanned && s.getSpans(start, start + count, AttachmentSpan::class.java).isNotEmpty()) {
+                spansGone = true
+            }
+        }
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+            // the end of an earlier change moves with the text ahead of it
+            val moved = if (changedTo >= start + before) changedTo + count - before else changedTo
+            changedTo = maxOf(moved, start + count)
+            changedFrom = if (changedFrom < 0) start else minOf(changedFrom, start)
+        }
         override fun afterTextChanged(s: Editable?) {
             editText.removeCallbacks(rescanSoon)
             editText.post(rescanSoon)
@@ -175,6 +193,8 @@ class AttachmentEditor(
             drawPictures(canvas)
             outlineSelected(canvas)
         }
+        changedFrom = 0
+        changedTo = editText.length()
         rescan()
     }
 
@@ -200,26 +220,22 @@ class AttachmentEditor(
     // 60% of the window's height, the same whether or not the keyboard is open
     private fun maxPictureHeight() = (context.resources.configuration.screenHeightDp * density * 0.6f).toInt()
 
-    // Puts a span over every whole-line reference, and takes it off lines that are not one any more.
+    // Puts a span over every whole-line reference in the lines that changed, and takes it off lines
+    // that are not one any more. Spans elsewhere move with their text by themselves.
     fun rescan() {
-        if (destroyed) {
+        if (destroyed || changedFrom < 0) {
             return
         }
         val text = editText.text
-        val existing = text.getSpans(0, text.length, AttachmentSpan::class.java)
-        if (existing.isEmpty() && shown.isEmpty() && !text.contains("att:")) {
-            return
-        }
+        val from = WholeLines.lineStart(text, minOf(changedFrom, text.length))
+        val to = WholeLines.lineEnd(text, minOf(changedTo, text.length))
+        changedFrom = -1
+        changedTo = -1
         val wanted = HashMap<Pair<Int, Int>, AttachmentFormat.ReferenceLine>()
-        for (line in AttachmentFormat.referenceLines(text)) {
-            wanted[line.start to line.end] = line
+        for (line in AttachmentFormat.referenceLines(TextUtils.substring(text, from, to))) {
+            wanted[from + line.start to from + line.end] = line
         }
-        // a line deleted from the note stops its work and lets go of its picture
-        val keys = wanted.values.map { it.key }.toSet()
-        shown.values.removeAll { item -> (item.key !in keys).also { if (it) item.release() } }
-        held.retainAll(shown.values.toSet())
-
-        for (span in existing) {
+        for (span in text.getSpans(from, to, AttachmentSpan::class.java)) {
             val range = text.getSpanStart(span) to text.getSpanEnd(span)
             // A span this editor did not make goes too: the text keeps its spans when the activity
             // is made again, such as on turning the phone, and the editor that made them let go of
@@ -228,6 +244,7 @@ class AttachmentEditor(
                 wanted.remove(range)
             } else {
                 text.removeSpan(span)
+                spansGone = true
             }
         }
         val added = ArrayList<Shown>()
@@ -239,6 +256,13 @@ class AttachmentEditor(
             }
             text.setSpan(AttachmentSpan(item), range.first, range.second, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             added.add(item)
+        }
+        if (spansGone) {
+            // a line deleted from the note stops its work and lets go of its picture
+            spansGone = false
+            val left = text.getSpans(0, text.length, AttachmentSpan::class.java).map { it.shown }.toSet()
+            shown.values.removeAll { item -> (item !in left).also { if (it) item.release() } }
+            held.retainAll(left)
         }
         added.distinct().forEach { it.resize() }
     }

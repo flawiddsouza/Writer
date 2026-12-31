@@ -46,3 +46,15 @@ All are open. Each was read from the code and not reproduced, unless it says oth
   note was saved with "RR". The typing from before the end was whole. Thirteen repeats of the same steps
   kept every letter, nine in the new version and four in the one before, so the cause is unknown. Next: if
   it shows again, log what the keyboard sends to `NoteEditText` until Back.
+
+## 2027-01-01: typing in a long note
+
+Measured on an emulator with a release build while fixing the typing lag.
+
+- **Each picture or video below the cursor adds about 0.15 ms to every letter.** With 100 of them below
+  the cursor a letter took 17 ms, with 10 it took 5 ms, against 3 ms with none. Android tells the text
+  layout about every span a letter moves, and it lays out each attachment's line again. By the code,
+  not measured, the same goes for each emoji that the phone's own font lacks. Next: only if notes with
+  that many turn up, keep those spans from the layout's listener while they only move.
+- **Typing in one very long paragraph is slower.** A letter in a paragraph of 50,000 characters without
+  a line break took 28 ms, 43 ms before the fix. Android lays out the whole paragraph again. No fix known.

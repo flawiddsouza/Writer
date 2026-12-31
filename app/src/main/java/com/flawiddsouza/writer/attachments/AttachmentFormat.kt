@@ -39,8 +39,6 @@ object AttachmentFormat {
     private const val SHAPE_MAX = 99999
     private val USED = Regex("att:($KEY_PATTERN)")
     private val KEY = Regex(KEY_PATTERN)
-    // CRLF, a lone CR or a lone LF
-    private val LINE_BREAK = Regex("\r\n|\r|\n")
 
     private val random = SecureRandom()
 
@@ -57,20 +55,25 @@ object AttachmentFormat {
     // The whole-line references of a text, with lines as CodeMirror and Kotlin's lines() split
     // them: CRLF, a lone CR or a lone LF. The editor draws these, and lists show them as PLACEHOLDER.
     fun referenceLines(text: CharSequence): List<ReferenceLine> {
+        // By hand, not with a pattern for the line breaks: Android copies the whole text again for
+        // every match of one, which took seconds in a long note.
+        val whole = text.toString()
         val found = ArrayList<ReferenceLine>()
         var start = 0
-        fun line(end: Int) {
-            LINE.matchEntire(text.subSequence(start, end))?.let { match ->
-                val (key, width, height) = match.destructured
-                found.add(ReferenceLine(start, end, key, if (width.isEmpty()) null else Shape(width.toInt(), height.toInt())))
+        while (true) {
+            var end = start
+            while (end < whole.length && whole[end] != '\n' && whole[end] != '\r') end++
+            if (whole.startsWith("![", start)) {
+                LINE.matchEntire(whole.substring(start, end))?.let { match ->
+                    val (key, width, height) = match.destructured
+                    found.add(ReferenceLine(start, end, key, if (width.isEmpty()) null else Shape(width.toInt(), height.toInt())))
+                }
             }
+            if (end == whole.length) {
+                return found
+            }
+            start = if (whole.startsWith("\r\n", end)) end + 2 else end + 1
         }
-        for (match in LINE_BREAK.findAll(text)) {
-            line(match.range.first)
-            start = match.range.last + 1
-        }
-        line(text.length)
-        return found
     }
 
     // The key of a line that is a reference as a whole, or null. A full match, never a find.
